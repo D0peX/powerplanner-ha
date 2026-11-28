@@ -1,0 +1,91 @@
+"""Constants for the powerplanner integration (HA layer)."""
+
+from __future__ import annotations
+
+DOMAIN = "powerplanner"
+STORAGE_VERSION = 1
+
+# Price source
+CONF_PRICE_SOURCE = "price_source"
+PRICE_SOURCE_TIBBER = "tibber_action"
+PRICE_SOURCE_ATTRIBUTES = "sensor_attributes"
+CONF_TIBBER_HOME = "tibber_home"
+CONF_PRICE_ENTITY = "price_entity"
+CONF_PRICE_ATTR_TODAY = "price_attr_today"
+CONF_PRICE_ATTR_TOMORROW = "price_attr_tomorrow"
+CONF_PRICES_ARE = "prices_are"          # "all_in" | "market"
+CONF_EXPORT_MODE = "export_mode"        # "tariff" | "equal" | "zero"
+
+# Battery connector (entities)
+CONF_SOC_ENTITY = "soc_entity"
+CONF_POWER_ENTITY = "battery_power_entity"
+CONF_POWER_INVERT = "battery_power_invert"
+CONF_CAPACITY_KWH = "capacity_kwh"
+CONF_MAX_CHARGE_ENTITY = "max_charge_entity"
+CONF_MAX_DISCHARGE_ENTITY = "max_discharge_entity"
+CONF_MAX_CHARGE_W = "max_charge_w"
+CONF_MAX_DISCHARGE_W = "max_discharge_w"
+CONF_MIN_SOC = "min_soc_pct"
+CONF_MAX_SOC = "max_soc_pct"
+CONF_CHARGE_COUNTER = "battery_charge_counter"
+CONF_DISCHARGE_COUNTER = "battery_discharge_counter"
+
+# Grid meter
+CONF_IMPORT_POWER = "grid_import_power_entity"
+CONF_EXPORT_POWER = "grid_export_power_entity"
+CONF_IMPORT_COUNTERS = "grid_import_counters"
+CONF_EXPORT_COUNTERS = "grid_export_counters"
+
+# Solar forecast
+CONF_SOLAR_TODAY_REMAINING = "solar_today_remaining_entity"
+CONF_SOLAR_TOMORROW = "solar_tomorrow_entity"
+CONF_SOLAR_PEAK_TODAY = "solar_peak_today_entity"
+CONF_SOLAR_PEAK_TOMORROW = "solar_peak_tomorrow_entity"
+CONF_PV_P90_FRACTION = "pv_p90_fraction"
+
+# Economics / planner knobs (CLAUDE.md section 9)
+CONF_ETA_RT = "eta_rt"
+CONF_WEAR_CT = "wear_ct"
+CONF_PURCHASE_PRICE = "purchase_price_eur"
+CONF_WARRANTY_CYCLES = "warranty_cycles"
+CONF_DOD = "depth_of_discharge"
+CONF_MIN_MARGIN_CT = "min_margin_ct"
+CONF_FALLBACK_LOAD_W = "fallback_load_w"
+CONF_SAFE_MODE = "safe_mode"
+
+DEFAULTS = {
+    CONF_PRICE_SOURCE: PRICE_SOURCE_TIBBER,
+    CONF_PRICE_ATTR_TODAY: "raw_today",
+    CONF_PRICE_ATTR_TOMORROW: "raw_tomorrow",
+    CONF_PRICES_ARE: "all_in",
+    CONF_EXPORT_MODE: "tariff",
+    CONF_POWER_INVERT: False,
+    CONF_CAPACITY_KWH: 5.12,
+    CONF_MAX_CHARGE_W: 1500.0,
+    CONF_MAX_DISCHARGE_W: 1000.0,
+    CONF_MIN_SOC: 12.0,
+    CONF_MAX_SOC: 100.0,
+    CONF_PV_P90_FRACTION: 0.3,
+    CONF_ETA_RT: 0.85,
+    CONF_WEAR_CT: 4.0,
+    CONF_DOD: 0.9,
+    CONF_MIN_MARGIN_CT: 3.0,
+    CONF_FALLBACK_LOAD_W: 500.0,
+    CONF_SAFE_MODE: "IDLE",
+}
+
+# Keys holding entity ids: redacted in diagnostics (ids can contain an address).
+ENTITY_KEYS = {
+    CONF_PRICE_ENTITY, CONF_SOC_ENTITY, CONF_POWER_ENTITY, CONF_MAX_CHARGE_ENTITY,
+    CONF_MAX_DISCHARGE_ENTITY, CONF_CHARGE_COUNTER, CONF_DISCHARGE_COUNTER, CONF_IMPORT_POWER,
+    CONF_EXPORT_POWER, CONF_IMPORT_COUNTERS, CONF_EXPORT_COUNTERS, CONF_SOLAR_TODAY_REMAINING,
+    CONF_SOLAR_TOMORROW, CONF_SOLAR_PEAK_TODAY, CONF_SOLAR_PEAK_TOMORROW, CONF_TIBBER_HOME,
+}
+
+# Publication of tomorrow's day-ahead prices (local time, CLAUDE.md section 4).
+PUBLISH_HOUR = 15
+PRICE_REFRESH_MINUTES = 60
+PRICE_RETRY_MINUTES = 10
+PROFILE_REFRESH_HOURS = 6
+PROFILE_DAYS = 7
+VALUE_MAX_AGE_MINUTES = 15  # keep a last valid sensor value through short `unavailable` blips

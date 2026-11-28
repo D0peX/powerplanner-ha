@@ -22,3 +22,4 @@ secrets/
 .vscode/
 .idea/
 .claude/settings.local.json
+.venv-*/

@@ -51,7 +51,7 @@ the first set of connectors.
   read from there (example: 1500 W charge, 1000 W discharge; the Nov 2026 history shows
   -1495 / +998 W, consistent).
 - Control via Home Assistant over Modbus TCP (RS485-to-Ethernet gateway).
-- Home Assistant OS, HA 2026.11 (amd64 VM). Target the Python version that HA release requires.
+- Home Assistant OS, HA 2026.11 (amd64 VM; PyPI `homeassistant==2026.11.3` requires Python >= 3.14.2). Target the Python version that HA release requires.
 
 ## 2. Core economics
 
@@ -269,9 +269,48 @@ First connectors (no third-party EMS involved, the brain is the only controller)
   `select.marstek_m1_forcible_charge_discharge`, numbers for forcible charge/discharge
   power, max charge/discharge power and `number.marstek_m1_charge_to_soc`, sensors for SOC,
   AC power, lifetime/daily charging and discharging energy, round-trip efficiency.
-  Claude could not read the repository (robots.txt). Before coding the adapter, read its
-  README and entity list and fill the table below. Alternative to evaluate later: the
+  **Read 28 Nov 2026:** it is not a custom integration but a YAML package for HA's built-in
+  `modbus` integration (hub `marstekvenus1`, port 502, EMS firmware >= V144). Register map:
+  42000 RS485 control (0x55AA enable / 0x55BB disable; 42000-42999 only work when enabled),
+  42010 forcible 0 stop / 1 charge / 2 discharge, 42011 charge-to-SOC (overrides 42010),
+  42020/42021 forcible charge/discharge W, 43000 user work mode (0 manual = schedule registers
+  43100-43129, 1 anti-feed, 2 AI), 44002 max charge W, 32202 AC power (int32), lifetime
+  counters. Selects/numbers are **template entities with `optimistic: true`** that call
+  `modbus.write_register`: their state shows what was written, not what the device accepted.
+  The adapter must read back via the register sensors (`sensor.marstek_m1_*_number`).
+  Scan intervals 10-30 s for control and power registers (read-back latency up to 30 s).
+  The maintainer chose this package as the battery connector (generic HA entities, so other
+  batteries only need their own entity mapping). Watchdog/expiry of a forcible command is not
+  documented: still unverified. Alternative to evaluate later: the
   device's local network API (unverified for this model/firmware).
+- **Observed on the reference install (28 Nov 2026, read-only API):** the `marstek_m1_*`
+  entities exist but are all `unavailable`; the battery is live under a second integration
+  with prefix `marstek_venus_*` (which integration: unverified, ask the maintainer):
+  control `switch.marstek_venus_rs485_control_mode`, `select.marstek_venus_force_mode`
+  (e.g. `Discharge`), `number.marstek_venus_set_charge_power` / `set_discharge_power`,
+  limits `number.marstek_venus_max_charge_power` / `max_discharge_power` (1500/1000 W),
+  cutoffs `number.marstek_venus_charging_cutoff_capacity` / `discharging_cutoff_capacity`
+  (100/12 %), switches `battery_allow_charge` / `allow_discharge` / `manual_mode`;
+  state `sensor.marstek_venus_battery_soc`, `ac_power` (+ = discharge, confirmed: 905 W while
+  `inverter_state` = Discharge), `battery_power` (DC, **opposite sign**: -1055 W at the same
+  moment), `stored_energy`, lifetime counters `total_charging_energy` /
+  `total_discharging_energy`, `round_trip_efficiency_total`. These belong to the old EMS
+  (OmniBattery, own Modbus client, `switch.omnibattery_*`), which is still active. The
+  `marstek_m1_*` package is disabled; it is the intended connector. Never run both Modbus
+  clients against the device at once (two writers; concurrent TCP connections unverified).
+- **Switch-over done 28 Nov 2026 ~18:40 local:** OmniBattery disabled, `marstek_m1_*` package
+  active. Read-back: RS485 control register 21947 (disable), user work mode 0 (manual),
+  forcible 0 (stop), `inverter_state` Standby, AC power 0 W (DC -8 W), SOC 41.5 % = 2.12 kWh
+  remaining, lifetime counters 194.01 / 164.96 kWh (continuous with the old entities).
+  Device power limits (register 44002 etc.) read **2500 / 2500 W**; the 1500/1000 W seen before
+  were the old EMS's own settings. The planner reads whatever the connector reports.
+  Open: contents of the manual-mode schedule (43100-43129) while RS485 control is disabled.
+- Efficiency sensor: `round_trip_efficiency_total` (85.04 %) equals lifetime discharged /
+  charged (164.86 / 193.86 kWh) **without SOC correction**; depending on the SOC at
+  commissioning the true value lies between ~0.84 and ~0.86. Whether the counters are AC or
+  DC side is unverified (AC 905 W vs DC 1055 W in one snapshot would mean ~14 % one-way
+  discharge loss at 1 kW, which does not fit 85 % round trip if counters are AC). The
+  AC-based Nov 2026 backtest gave 0.838. Measured efficiency must correct for the SOC change.
 - Mapping of modes to the Marstek (hypothesis, verify):
   `IDLE` = RS485 control on, forcible = stop, power 0; `CHARGE_GRID(P)` = forcible charge
   with power P and `charge_to_soc` target; `DISCHARGE(P)` = forcible discharge with P;
@@ -474,7 +513,23 @@ price with the NL_2026 components, with 2027 rules (no netting, export = market 
 - Caveats: 2026 prices as proxy for 2027, EB 2027 unknown, perfect load/PV foresight, 5-day
   price gap in Feb skipped.
 
+HA layer v0.1 (28 Nov 2026), **shadow only**: config flow (prices -> battery -> grid -> solar ->
+economics, options flow for solar/economics), coordinator (quarter tick +5 s; Tibber
+`get_prices` per start date, today and tomorrow; recorder hourly statistics -> 7-day median
+net-load profile; PV totals spread by sun elevation with peak-time shift; last valid value held
+15 min through `unavailable`; safe mode with reason instead of exceptions), 14 sensors incl.
+plan (quarters not recorded), stored_value/stored_cost, shadow log (Store, 7 days) and
+diagnostics (entity ids redacted). HA tests (`tests/ha`, 7) run with
+`.venv-ha/bin/python -m pytest` on Python 3.13 against the HA 2026.2 test harness
+(pytest-homeassistant-custom-component 0.13.316); the exact 2026.11 harness needs Python 3.14.
+Live read-only dry run on the reference install (28 Nov 18:56): holds at 35.9 ct
+(`HOLD_FOR_LATER_PEAK`, stored value 36.4 ct), discharges in 6 quarters of the 29 Nov 17:45-20:15
+peak (43.5 ct), expected EUR 0.55 incl. wear. Load profile 1.5-2.7 kWh/h (heat pump).
+
 Known gaps (next steps):
+- Load profile is net load (PV of past days included), PV forecast is subtracted again:
+  underestimates daytime load on sunny days. Planned discharge shows ~922 W instead of 1000 W
+  (SOC-grid quantisation, same root cause as the label flapping).
 - Load/PV forecast (backtest uses perfect foresight); P50/P90.
 - Tariff profile: `core/tariff.py` done (test 20); still to wire into a price connector and
   to confirm components against a real 2027 invoice (EB 2027, export VAT, feed-in costs).
@@ -495,7 +550,9 @@ Still open:
 - Calendar warranty (years, end-of-life capacity) of the Venus E 3.0, to judge whether wear is
   cycle- or calendar-limited.
 - Feed-in costs ("terugleverkosten") from the supplier?
-- Marstek lifetime charge/discharge counter entity names (for measured efficiency).
+- Are the Marstek lifetime counters AC or DC side?
+- What does the device do when RS485 control is disabled with work mode `manual` (schedule 43100-43129 contents)?
+- When can the old EMS (OmniBattery) be disabled for active control?
 - Exact 2027 energy tax per kWh and whether VAT is netted on feed-in (confirm with a real
   invoice after January)?
 - Strategy label set (section 3).

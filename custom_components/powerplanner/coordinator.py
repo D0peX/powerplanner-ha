@@ -1,0 +1,420 @@
+"""Coordinator: gathers inputs from HA entities, runs the pure planner, keeps shadow state.
+
+Runs at every quarter boundary (+5 s). Never writes to a device (shadow mode, v0.1).
+Data problems never raise: the result carries `DATA_STALE_SAFE_MODE` and a readable reason, so
+the entities stay available and explain themselves (CLAUDE.md sections 1.7 and 7).
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from homeassistant.components.recorder import get_instance
+from homeassistant.components.recorder.statistics import statistics_during_period
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.event import async_track_time_change
+from homeassistant.helpers.storage import Store
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from homeassistant.util import dt as dt_util
+
+from .const import (
+    CONF_CAPACITY_KWH, CONF_CHARGE_COUNTER, CONF_DISCHARGE_COUNTER, CONF_DOD, CONF_ETA_RT,
+    CONF_EXPORT_COUNTERS, CONF_EXPORT_MODE, CONF_EXPORT_POWER, CONF_FALLBACK_LOAD_W,
+    CONF_IMPORT_COUNTERS, CONF_IMPORT_POWER, CONF_MAX_CHARGE_ENTITY, CONF_MAX_CHARGE_W,
+    CONF_MAX_DISCHARGE_ENTITY, CONF_MAX_DISCHARGE_W, CONF_MAX_SOC, CONF_MIN_MARGIN_CT, CONF_MIN_SOC,
+    CONF_POWER_ENTITY, CONF_POWER_INVERT, CONF_PRICE_ATTR_TODAY, CONF_PRICE_ATTR_TOMORROW,
+    CONF_PRICE_ENTITY, CONF_PRICE_SOURCE, CONF_PRICES_ARE, CONF_PURCHASE_PRICE, CONF_PV_P90_FRACTION,
+    CONF_SAFE_MODE, CONF_SOC_ENTITY, CONF_SOLAR_PEAK_TODAY, CONF_SOLAR_PEAK_TOMORROW,
+    CONF_SOLAR_TODAY_REMAINING, CONF_SOLAR_TOMORROW, CONF_TIBBER_HOME, CONF_WARRANTY_CYCLES,
+    CONF_WEAR_CT, DEFAULTS, DOMAIN, PRICE_REFRESH_MINUTES, PRICE_RETRY_MINUTES,
+    PRICE_SOURCE_ATTRIBUTES, PRICE_SOURCE_TIBBER, PROFILE_DAYS, PROFILE_REFRESH_HOURS, PUBLISH_HOUR,
+    STORAGE_VERSION, VALUE_MAX_AGE_MINUTES,
+)
+from .core import reasons
+from .core.economics import StoredCostTracker, wear_from_purchase
+from .core.forecast import (LoadProfile, build_intervals, build_load_profile, export_prices,
+                            local_midnight, net_load_hourly)
+from .core.models import QUARTER, BatterySpec, Plan, PlannerConfig, QuarterPlan
+from .core.planner import plan as run_plan
+from .core.prices import parse_price_list, parse_tibber_get_prices, to_quarters
+from .core.shadow import ShadowLog
+from .core.solar import p90_from_p50, solar_noon, spread_total
+from .core.tariff import NL_DEFAULT
+
+_LOGGER = logging.getLogger(__name__)
+
+POWER_UNITS = {"W": 1.0, "kW": 1000.0, "MW": 1e6}
+ENERGY_UNITS = {"Wh": 0.001, "kWh": 1.0, "MWh": 1000.0}
+
+
+@dataclass
+class PlannerState:
+    """Everything the entities publish. `plan` is None in safe mode."""
+
+    updated: datetime
+    operating_mode: str = "shadow"
+    plan: Plan | None = None
+    current: QuarterPlan | None = None
+    mode: str = "IDLE"
+    power_w: float = 0.0
+    reason: str = reasons.DATA_STALE_SAFE_MODE
+    explanation: str = ""
+    horizon_end: datetime | None = None
+    prices_until: datetime | None = None
+    soc_kwh: float | None = None
+    battery: dict[str, Any] = field(default_factory=dict)
+    eta_rt: float | None = None
+    eta_measured_uncorrected: float | None = None
+    wear_ct: float | None = None
+    min_margin_ct: float | None = None
+    stored_cost_ct: float | None = None
+    stored_value_ct: float | None = None
+    terminal_value_ct: float | None = None
+    margin_now_ct: float | None = None
+    expected_savings_eur: float | None = None
+    load_source: str = ""
+    pv_today_kwh: float | None = None
+    pv_tomorrow_kwh: float | None = None
+    pv_p50_horizon_kwh: float | None = None
+    pv_p90_horizon_kwh: float | None = None
+    warnings: list[str] = field(default_factory=list)
+    shadow_summary: dict[str, Any] = field(default_factory=dict)
+
+
+class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
+    config_entry: ConfigEntry
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        super().__init__(hass, _LOGGER, config_entry=entry, name=DOMAIN, update_interval=None)
+        self.cfg: dict[str, Any] = {**DEFAULTS, **entry.data, **entry.options}
+        self.tz = ZoneInfo(hass.config.time_zone)
+        self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
+        self._prices: list[tuple[datetime, float]] = []
+        self._prices_fetched: datetime | None = None
+        self._price_error: str | None = None
+        self._profile: LoadProfile | None = None
+        self._profile_at: datetime | None = None
+        self._last_valid: dict[str, tuple[float, datetime]] = {}
+        self.shadow = ShadowLog()
+        self.tracker: StoredCostTracker | None = None
+        self._tracker_counters: tuple[float, float] | None = None
+        self._tracker_estimated = True
+
+    # ---------------------------------------------------------------- lifecycle
+    async def async_load(self) -> None:
+        data = await self._store.async_load() or {}
+        self.shadow = ShadowLog(entries=data.get("shadow", []))
+        t = data.get("tracker")
+        if t:
+            self.tracker = StoredCostTracker(t["eta_c"], t["eta_d"], t["energy_dc_kwh"], t["cost_eur"])
+            self._tracker_estimated = t.get("estimated", True)
+
+    @callback
+    def start_schedule(self) -> None:
+        unsub = async_track_time_change(self.hass, self._on_tick, minute=[0, 15, 30, 45], second=5)
+        self.config_entry.async_on_unload(unsub)
+
+    @callback
+    def _on_tick(self, _now: datetime) -> None:
+        self.hass.async_create_task(self.async_refresh(), eager_start=True)
+
+    async def async_shutdown_store(self) -> None:
+        await self._store.async_save(self._store_data())
+
+    def _store_data(self) -> dict[str, Any]:
+        t = self.tracker
+        return {
+            "shadow": self.shadow.to_list(),
+            "tracker": None if t is None else {
+                "eta_c": t.eta_c, "eta_d": t.eta_d, "energy_dc_kwh": t.energy_dc_kwh,
+                "cost_eur": t.cost_eur, "estimated": self._tracker_estimated},
+        }
+
+    # ---------------------------------------------------------------- reading entities
+    def _num(self, entity_id: str | None, kind: str | None = None) -> float | None:
+        """Numeric state with unit conversion; holds the last valid value through short blips."""
+        if not entity_id:
+            return None
+        now = dt_util.utcnow()
+        st = self.hass.states.get(entity_id)
+        value = None
+        if st is not None and st.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN, ""):
+            try:
+                value = float(st.state)
+            except ValueError:
+                value = None
+            if value is not None and kind:
+                unit = st.attributes.get("unit_of_measurement")
+                table = POWER_UNITS if kind == "power" else ENERGY_UNITS
+                value *= table.get(unit, 1.0)
+        if value is not None:
+            self._last_valid[entity_id] = (value, now)
+            return value
+        last = self._last_valid.get(entity_id)
+        if last and now - last[1] <= timedelta(minutes=VALUE_MAX_AGE_MINUTES):
+            return last[0]
+        return None
+
+    def _timestamp(self, entity_id: str | None) -> datetime | None:
+        if not entity_id:
+            return None
+        st = self.hass.states.get(entity_id)
+        return dt_util.parse_datetime(st.state) if st is not None else None
+
+    # ---------------------------------------------------------------- prices
+    def _prices_cover_tomorrow(self, now: datetime) -> bool:
+        return bool(self._prices) and self._prices[-1][0] + QUARTER >= local_midnight(now, self.tz, 2)
+
+    def _need_price_fetch(self, now: datetime) -> bool:
+        if not self._prices or self._prices_fetched is None:
+            return True
+        age = now - self._prices_fetched
+        if age >= timedelta(minutes=PRICE_REFRESH_MINUTES):
+            return True
+        after_publication = now.astimezone(self.tz).hour >= PUBLISH_HOUR
+        return (after_publication and not self._prices_cover_tomorrow(now)
+                and age >= timedelta(minutes=PRICE_RETRY_MINUTES))
+
+    async def _fetch_prices(self, now: datetime) -> None:
+        src = self.cfg[CONF_PRICE_SOURCE]
+        points: list[tuple[datetime, float]] = []
+        try:
+            if src == PRICE_SOURCE_TIBBER:
+                for day in (0, 1):
+                    start = local_midnight(now, self.tz, day)
+                    resp = await self.hass.services.async_call(
+                        "tibber", "get_prices", {"start": start.strftime("%Y-%m-%d %H:%M:%S")},
+                        blocking=True, return_response=True)
+                    try:
+                        points += parse_tibber_get_prices(resp or {}, self.cfg.get(CONF_TIBBER_HOME) or None)
+                    except ValueError as err:
+                        if day == 0:
+                            raise
+                        _LOGGER.debug("no prices for tomorrow yet: %s", err)
+            elif src == PRICE_SOURCE_ATTRIBUTES:
+                st = self.hass.states.get(self.cfg[CONF_PRICE_ENTITY])
+                if st is None:
+                    raise ValueError("price entity not found")
+                for key in (self.cfg[CONF_PRICE_ATTR_TODAY], self.cfg[CONF_PRICE_ATTR_TOMORROW]):
+                    items = st.attributes.get(key) or []
+                    points += parse_price_list(items)
+            else:
+                raise ValueError(f"unknown price source {src}")
+        except (HomeAssistantError, ValueError, KeyError, TypeError) as err:
+            self._price_error = f"price fetch failed: {err}"
+            _LOGGER.warning(self._price_error)
+            return
+        if self.cfg[CONF_PRICES_ARE] == "market":
+            points = [(t, NL_DEFAULT.import_price(p, t)) for t, p in points]
+        q = to_quarters(sorted(dict(points).items()))
+        if q:
+            self._prices = q
+            self._prices_fetched = now
+            self._price_error = None
+
+    # ---------------------------------------------------------------- load profile
+    async def _refresh_profile(self, now: datetime) -> None:
+        if self._profile_at and now - self._profile_at < timedelta(hours=PROFILE_REFRESH_HOURS):
+            return
+        self._profile_at = now
+        imp_ids = self.cfg.get(CONF_IMPORT_COUNTERS) or []
+        if not imp_ids:
+            self._profile = None
+            return
+        exp_ids = self.cfg.get(CONF_EXPORT_COUNTERS) or []
+        chg, dis = self.cfg.get(CONF_CHARGE_COUNTER), self.cfg.get(CONF_DISCHARGE_COUNTER)
+        ids = set(imp_ids) | set(exp_ids) | {i for i in (chg, dis) if i}
+        start = local_midnight(now, self.tz, -PROFILE_DAYS).astimezone(timezone.utc)
+        end = local_midnight(now, self.tz).astimezone(timezone.utc)
+        try:
+            stats = await get_instance(self.hass).async_add_executor_job(
+                statistics_during_period, self.hass, start, end, ids, "hour", None, {"change"})
+        except Exception as err:  # noqa: BLE001 - recorder errors must not stop planning
+            _LOGGER.warning("load statistics unavailable: %s", err)
+            self._profile = None
+            return
+
+        def series(entity_ids: list[str]) -> dict[datetime, float]:
+            out: dict[datetime, float] = {}
+            for eid in entity_ids:
+                for row in stats.get(eid, []):
+                    if row.get("change") is None:
+                        continue
+                    t = datetime.fromtimestamp(row["start"], timezone.utc)
+                    out[t] = out.get(t, 0.0) + max(float(row["change"]), 0.0)
+            return out
+
+        imp = series(imp_ids)
+        if len({t for t in imp}) < 24 * 2:
+            self._profile = None
+            return
+        hourly = net_load_hourly(imp, series(exp_ids), series([chg] if chg else []),
+                                 series([dis] if dis else []))
+        self._profile = build_load_profile(hourly, self.tz)
+
+    # ---------------------------------------------------------------- PV forecast
+    def _pv_forecast(self, now: datetime, quarters: list[datetime]) -> tuple[dict[datetime, float], float | None, float | None, float]:
+        lat, lon = self.hass.config.latitude, self.hass.config.longitude
+        today_q = [q for q in quarters if q < local_midnight(now, self.tz, 1)]
+        tomorrow_q = [q for q in quarters if q >= local_midnight(now, self.tz, 1)]
+        remaining = self._num(self.cfg.get(CONF_SOLAR_TODAY_REMAINING), "energy")
+        tomorrow = self._num(self.cfg.get(CONF_SOLAR_TOMORROW), "energy")
+        pv: dict[datetime, float] = {}
+        for qs, total, peak_key, day in ((today_q, remaining, CONF_SOLAR_PEAK_TODAY, 0),
+                                         (tomorrow_q, tomorrow, CONF_SOLAR_PEAK_TOMORROW, 1)):
+            if not qs or not total:
+                continue
+            shift = timedelta(0)
+            peak = self._timestamp(self.cfg.get(peak_key))
+            if peak is not None:
+                noon = solar_noon(local_midnight(now, self.tz, day), lat, lon)
+                shift = max(min(peak - noon, timedelta(hours=3)), timedelta(hours=-3))
+            pv.update(dict(spread_total(total, qs, lat, lon, shift)))
+        p90 = sum(v for _, v in p90_from_p50(list(pv.items()), self.cfg[CONF_PV_P90_FRACTION]))
+        return pv, remaining, tomorrow, p90
+
+    # ---------------------------------------------------------------- battery
+    def _battery_spec(self, state: PlannerState) -> tuple[BatterySpec, float] | None:
+        cfg = self.cfg
+        soc_pct = self._num(cfg[CONF_SOC_ENTITY])
+        if soc_pct is None:
+            state.warnings.append("battery SOC unavailable")
+            return None
+        cap = float(cfg[CONF_CAPACITY_KWH])
+        max_c = self._num(cfg.get(CONF_MAX_CHARGE_ENTITY), "power") or float(cfg[CONF_MAX_CHARGE_W])
+        max_d = self._num(cfg.get(CONF_MAX_DISCHARGE_ENTITY), "power") or float(cfg[CONF_MAX_DISCHARGE_W])
+        wear = float(cfg[CONF_WEAR_CT]) / 100
+        purchase, cycles = cfg.get(CONF_PURCHASE_PRICE), cfg.get(CONF_WARRANTY_CYCLES)
+        eta = float(cfg[CONF_ETA_RT])
+        if purchase and cycles:
+            wear = wear_from_purchase(float(purchase), float(cycles), cap, float(cfg[CONF_DOD]), eta ** 0.5)
+        spec = BatterySpec(capacity_kwh=cap, min_soc=float(cfg[CONF_MIN_SOC]) / 100,
+                           max_soc=float(cfg[CONF_MAX_SOC]) / 100, max_charge_w=max_c,
+                           max_discharge_w=max_d, eta_rt=eta, wear_eur_per_kwh=wear)
+        soc_kwh = min(max(soc_pct / 100 * cap, spec.e_min), spec.e_max)
+        state.battery = {"soc_pct": soc_pct, "max_charge_w": max_c, "max_discharge_w": max_d,
+                         "capacity_kwh": cap, "min_soc_pct": cfg[CONF_MIN_SOC],
+                         "power_w": self._battery_power()}
+        state.wear_ct = round(wear * 100, 2)
+        state.eta_rt = eta
+        return spec, soc_kwh
+
+    def _battery_power(self) -> float | None:
+        p = self._num(self.cfg.get(CONF_POWER_ENTITY), "power")
+        if p is None:
+            return None
+        return -p if self.cfg.get(CONF_POWER_INVERT) else p
+
+    def _counters(self) -> tuple[float | None, float | None]:
+        return (self._num(self.cfg.get(CONF_CHARGE_COUNTER), "energy"),
+                self._num(self.cfg.get(CONF_DISCHARGE_COUNTER), "energy"))
+
+    # ---------------------------------------------------------------- stored cost
+    def _update_tracker(self, spec: BatterySpec, soc_kwh: float, p_imp: float, p_exp: float) -> None:
+        chg, dis = self._counters()
+        above_floor = max(soc_kwh - spec.e_min, 0.0)
+        if self.tracker is None:
+            self.tracker = StoredCostTracker.with_initial(spec.eta_rt, above_floor, p_imp / spec.eta_rt)
+            self._tracker_estimated = True
+        if chg is not None and dis is not None:
+            if self._tracker_counters is not None:
+                dc = max(chg - self._tracker_counters[0], 0.0)
+                dd = max(dis - self._tracker_counters[1], 0.0)
+                exporting = (self._num(self.cfg.get(CONF_EXPORT_POWER), "power") or 0.0) > 0
+                # Without PV actual: charging while exporting is counted as PV (opportunity cost p_exp).
+                self.tracker.charge(dc, p_exp if exporting else p_imp)
+                self.tracker.discharge(dd)
+            self._tracker_counters = (chg, dis)
+        # Drift correction against the measured SOC: keep the average cost, fix the amount.
+        t = self.tracker
+        if abs(t.energy_dc_kwh - above_floor) > 0.25:
+            avg = t.cost_eur / t.energy_dc_kwh if t.energy_dc_kwh > 1e-6 else p_imp / spec.eta_rt * t.eta_d
+            t.energy_dc_kwh = above_floor
+            t.cost_eur = avg * above_floor
+
+    # ---------------------------------------------------------------- main update
+    async def _async_update_data(self) -> PlannerState:
+        now = dt_util.utcnow()
+        state = PlannerState(updated=now, mode=self.cfg[CONF_SAFE_MODE])
+        if self._need_price_fetch(now):
+            await self._fetch_prices(now)
+        await self._refresh_profile(now)
+
+        prices = [p for p in self._prices if p[0] + QUARTER > now]
+        if self._price_error:
+            state.warnings.append(self._price_error)
+        if not prices:
+            state.explanation = "no current price series: plan skipped, safe mode " + state.mode
+            self._shadow_tick(now, state)
+            return state
+        state.prices_until = prices[-1][0] + QUARTER
+
+        bat = self._battery_spec(state)
+        if bat is None:
+            state.explanation = "battery state unavailable: plan skipped, safe mode " + state.mode
+            self._shadow_tick(now, state)
+            return state
+        spec, soc_kwh = bat
+        state.soc_kwh = round(soc_kwh, 3)
+
+        quarters = [t for t, _ in prices]
+        pv, pv_today, pv_tomorrow, pv_p90 = self._pv_forecast(now, quarters)
+        state.pv_today_kwh, state.pv_tomorrow_kwh, state.pv_p90_horizon_kwh = pv_today, pv_tomorrow, round(pv_p90, 2)
+        state.pv_p50_horizon_kwh = round(sum(pv.values()), 2)
+        p_exp = export_prices(prices, NL_DEFAULT, self.cfg[CONF_EXPORT_MODE])
+        fallback_kwh = float(self.cfg[CONF_FALLBACK_LOAD_W]) / 1000 * 0.25
+        intervals = build_intervals(prices, p_exp, self.tz, self._profile, fallback_kwh, pv)
+        state.load_source = (f"net-load profile, median of {self._profile.days} days"
+                             if self._profile else f"fallback {self.cfg[CONF_FALLBACK_LOAD_W]:.0f} W (no history)")
+
+        pcfg = PlannerConfig(min_margin_eur_per_kwh=float(self.cfg[CONF_MIN_MARGIN_CT]) / 100)
+        state.min_margin_ct = float(self.cfg[CONF_MIN_MARGIN_CT])
+        try:
+            result: Plan = await self.hass.async_add_executor_job(run_plan, intervals, spec, soc_kwh, pcfg)
+        except ValueError as err:
+            state.warnings.append(f"planner input rejected: {err}")
+            state.explanation = "planner could not run: safe mode " + state.mode
+            self._shadow_tick(now, state)
+            return state
+
+        cur = result.quarters[0]
+        state.plan, state.current = result, cur
+        state.mode, state.power_w, state.reason = cur.mode.value, round(cur.power_w), cur.reason
+        state.explanation = cur.explanation
+        state.horizon_end = result.quarters[-1].start + QUARTER
+        state.stored_value_ct = round(cur.stored_value_eur_per_kwh * 100, 1)
+        state.terminal_value_ct = round(result.terminal_value_eur_per_kwh * 100, 1)
+        state.margin_now_ct = None if cur.margin_eur_per_kwh is None else round(cur.margin_eur_per_kwh * 100, 1)
+        state.expected_savings_eur = round(result.savings_eur, 3)
+
+        self._update_tracker(spec, soc_kwh, prices[0][1], p_exp[0])
+        if self.tracker and self.tracker.deliverable_kwh > 0.05:
+            state.stored_cost_ct = round(self.tracker.eur_per_deliverable_kwh * 100, 1)
+        chg, dis = self._counters()
+        if chg and dis:
+            state.eta_measured_uncorrected = round(dis / chg, 3)
+        self._shadow_tick(now, state)
+        return state
+
+    def _shadow_tick(self, now: datetime, state: PlannerState) -> None:
+        q = now.replace(minute=now.minute - now.minute % 15, second=0, microsecond=0)
+        chg, dis = self._counters()
+        if not self.shadow.entries or self.shadow.entries[-1].start != q.isoformat():
+            self.shadow.close_quarter(chg, dis)
+            price = self._prices_at(q)
+            self.shadow.open_quarter(q, state.mode, state.power_w, price if price is not None else 0.0)
+        state.shadow_summary = self.shadow.summary()
+        self._store.async_delay_save(self._store_data, 60)
+
+    def _prices_at(self, q: datetime) -> float | None:
+        for t, p in self._prices:
+            if t == q:
+                return p
+        return None

@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import importlib.util
+
 from datetime import datetime, timezone
 from typing import List, Optional, Sequence, Union
 
 import pytest
 
 from core.models import QUARTER, BatterySpec, Interval, PlannerConfig
+
+# HA tests need pytest-homeassistant-custom-component (HA's Python version); skip them elsewhere.
+collect_ignore = [] if importlib.util.find_spec("pytest_homeassistant_custom_component") else ["ha"]
 
 T0 = datetime(2026, 11, 28, 0, 0, tzinfo=timezone.utc)
 

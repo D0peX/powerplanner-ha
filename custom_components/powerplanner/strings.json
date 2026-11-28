@@ -1,0 +1,155 @@
+{
+  "config": {
+    "abort": {
+      "single_instance_allowed": "Powerplanner is already configured."
+    },
+    "error": {
+      "tibber_missing": "The action tibber.get_prices is not available. Set up the Tibber integration or choose another price source.",
+      "required_for_source": "Required for this price source.",
+      "soc_range": "Minimum SOC must be below maximum SOC."
+    },
+    "step": {
+      "user": {
+        "title": "Prices",
+        "description": "Where the planner gets today's and tomorrow's prices per quarter or hour. Powerplanner starts in shadow mode: it only reads, plans and explains, and never controls a device.",
+        "data": {
+          "price_source": "Price source",
+          "tibber_home": "Tibber home name (only with several homes)",
+          "price_entity": "Price sensor with forecast attributes",
+          "price_attr_today": "Attribute with today's prices",
+          "price_attr_tomorrow": "Attribute with tomorrow's prices",
+          "prices_are": "Prices are",
+          "export_mode": "Export price"
+        },
+        "data_description": {
+          "price_source": "Tibber: the action tibber.get_prices (15 min, all-in). Sensor attributes: e.g. Nord Pool raw_today/raw_tomorrow.",
+          "prices_are": "All-in = incl. supplier fee, energy tax and VAT. Market = bare market price; the NL tariff profile adds the rest.",
+          "export_mode": "Tariff profile: NL netting until 31 Dec 2026, market price from 2027. Equal: export = import. Zero: export earns nothing."
+        }
+      },
+      "battery": {
+        "title": "Battery (connector entities)",
+        "description": "Entities of your battery connector. Power limits are read from the connector when given; the numbers below are only a fallback.",
+        "data": {
+          "soc_entity": "State of charge (%)",
+          "battery_power_entity": "Battery AC power",
+          "battery_power_invert": "Invert power sign",
+          "capacity_kwh": "Capacity",
+          "max_charge_entity": "Max charge power entity",
+          "max_discharge_entity": "Max discharge power entity",
+          "max_charge_w": "Max charge power (fallback)",
+          "max_discharge_w": "Max discharge power (fallback)",
+          "min_soc_pct": "Minimum SOC (hardware floor)",
+          "max_soc_pct": "Maximum SOC",
+          "battery_charge_counter": "Lifetime charged energy",
+          "battery_discharge_counter": "Lifetime discharged energy"
+        },
+        "data_description": {
+          "battery_power_entity": "Convention: positive = discharge, negative = charge. Enable invert if your sensor is the other way round.",
+          "battery_charge_counter": "Used for the load profile, stored cost and the shadow log."
+        }
+      },
+      "grid": {
+        "title": "Grid meter",
+        "description": "Smart meter entities. Counters keep import and export apart and feed the load profile from recorder statistics.",
+        "data": {
+          "grid_import_power_entity": "Import power",
+          "grid_export_power_entity": "Export power",
+          "grid_import_counters": "Import energy counters (all tariffs)",
+          "grid_export_counters": "Export energy counters (all tariffs)"
+        }
+      },
+      "solar": {
+        "title": "Solar forecast (optional)",
+        "description": "Forecast totals are spread over the day by sun elevation at your HA location. This is a rule of thumb; P90 is a fraction of the expected value.",
+        "data": {
+          "solar_today_remaining_entity": "Energy remaining today",
+          "solar_tomorrow_entity": "Energy tomorrow",
+          "solar_peak_today_entity": "Peak time today",
+          "solar_peak_tomorrow_entity": "Peak time tomorrow",
+          "pv_p90_fraction": "P90 as fraction of P50"
+        }
+      },
+      "economics": {
+        "title": "Economics",
+        "description": "Every decision uses: margin = discharge price - charge price / efficiency - wear, and acts only above the minimum margin.",
+        "data": {
+          "eta_rt": "Round-trip efficiency (AC to AC)",
+          "wear_ct": "Wear per discharged kWh",
+          "purchase_price_eur": "Purchase price (optional, overrides wear)",
+          "warranty_cycles": "Warranty cycles (optional)",
+          "depth_of_discharge": "Depth of discharge of the warranty",
+          "min_margin_ct": "Minimum margin",
+          "fallback_load_w": "Household load without history",
+          "safe_mode": "Safe mode on missing data"
+        },
+        "data_description": {
+          "wear_ct": "Reference: EUR 1000 / (6000 cycles x 5.12 kWh x 0.9 x 0.92) = 4.0 ct. Upper bound if calendar ageing ends the battery first.",
+          "min_margin_ct": "Hurdle per kWh after losses and wear. Default 3 ct."
+        }
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Solar forecast",
+        "data": {
+          "solar_today_remaining_entity": "Energy remaining today",
+          "solar_tomorrow_entity": "Energy tomorrow",
+          "solar_peak_today_entity": "Peak time today",
+          "solar_peak_tomorrow_entity": "Peak time tomorrow",
+          "pv_p90_fraction": "P90 as fraction of P50"
+        }
+      },
+      "economics": {
+        "title": "Economics",
+        "data": {
+          "eta_rt": "Round-trip efficiency (AC to AC)",
+          "wear_ct": "Wear per discharged kWh",
+          "purchase_price_eur": "Purchase price (optional, overrides wear)",
+          "warranty_cycles": "Warranty cycles (optional)",
+          "depth_of_discharge": "Depth of discharge of the warranty",
+          "min_margin_ct": "Minimum margin",
+          "fallback_load_w": "Household load without history",
+          "safe_mode": "Safe mode on missing data"
+        }
+      }
+    }
+  },
+  "selector": {
+    "price_source": {
+      "options": {"tibber_action": "Tibber (action tibber.get_prices)", "sensor_attributes": "Sensor with price attributes"}
+    },
+    "prices_are": {
+      "options": {"all_in": "All-in (incl. fees, tax, VAT)", "market": "Market price (apply NL tariff profile)"}
+    },
+    "export_mode": {
+      "options": {"tariff": "Tariff profile (NL netting until 2027)", "equal": "Equal to import price", "zero": "Zero"}
+    },
+    "safe_mode": {
+      "options": {"IDLE": "Idle", "SELF_CONSUME": "Self-consume"}
+    }
+  },
+  "entity": {
+    "sensor": {
+      "mode": {
+        "name": "Mode",
+        "state": {"IDLE": "Idle", "SELF_CONSUME": "Self-consume", "ABSORB_PV": "Absorb PV", "CHARGE_GRID": "Charge from grid", "DISCHARGE": "Discharge"}
+      },
+      "planned_power": {"name": "Planned power"},
+      "reason": {"name": "Reason"},
+      "explanation": {"name": "Explanation"},
+      "margin_now": {"name": "Margin now"},
+      "stored_value": {"name": "Stored value"},
+      "stored_cost": {"name": "Stored cost"},
+      "terminal_value": {"name": "Terminal value"},
+      "expected_savings": {"name": "Expected savings"},
+      "efficiency": {"name": "Efficiency"},
+      "horizon_end": {"name": "Horizon end"},
+      "pv_forecast_horizon": {"name": "PV forecast horizon"},
+      "shadow_agreement": {"name": "Shadow agreement"},
+      "plan": {"name": "Plan"}
+    }
+  }
+}

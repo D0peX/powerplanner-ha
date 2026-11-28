@@ -1,0 +1,200 @@
+{
+  "config": {
+    "abort": {
+      "single_instance_allowed": "Powerplanner is al ingesteld."
+    },
+    "error": {
+      "tibber_missing": "The action tibber.get_prices is not available. Set up the Tibber integration or choose another price source.",
+      "required_for_source": "Required for this price source.",
+      "soc_range": "Minimum SOC must be below maximum SOC."
+    },
+    "step": {
+      "user": {
+        "title": "Prijzen",
+        "description": "Waar de planner de prijzen van vandaag en morgen per kwartier of uur vandaan haalt. Powerplanner start in meekijkmodus: hij leest, plant en legt uit, en stuurt nooit een apparaat aan.",
+        "data": {
+          "price_source": "Prijsbron",
+          "tibber_home": "Naam Tibber-huis (alleen bij meerdere huizen)",
+          "price_entity": "Prijssensor met verwachting in attributen",
+          "price_attr_today": "Attribuut met prijzen vandaag",
+          "price_attr_tomorrow": "Attribuut met prijzen morgen",
+          "prices_are": "Prijzen zijn",
+          "export_mode": "Terugleverprijs"
+        },
+        "data_description": {
+          "price_source": "Tibber: the action tibber.get_prices (15 min, all-in). Sensor attributes: e.g. Nord Pool raw_today/raw_tomorrow.",
+          "prices_are": "All-in = incl. supplier fee, energy tax and VAT. Market = bare market price; the NL tariff profile adds the rest.",
+          "export_mode": "Tariff profile: NL netting until 31 Dec 2026, market price from 2027. Equal: export = import. Zero: export earns nothing."
+        }
+      },
+      "battery": {
+        "title": "Accu (entiteiten van de connector)",
+        "description": "Entities of your battery connector. Power limits are read from the connector when given; the numbers below are only a fallback.",
+        "data": {
+          "soc_entity": "Laadtoestand (%)",
+          "battery_power_entity": "AC-vermogen accu",
+          "battery_power_invert": "Teken vermogen omdraaien",
+          "capacity_kwh": "Capaciteit",
+          "max_charge_entity": "Entiteit max laadvermogen",
+          "max_discharge_entity": "Entiteit max ontlaadvermogen",
+          "max_charge_w": "Max laadvermogen (reserve)",
+          "max_discharge_w": "Max ontlaadvermogen (reserve)",
+          "min_soc_pct": "Minimale SOC (hardwaregrens)",
+          "max_soc_pct": "Maximale SOC",
+          "battery_charge_counter": "Totaal geladen energie",
+          "battery_discharge_counter": "Totaal ontladen energie"
+        },
+        "data_description": {
+          "battery_power_entity": "Convention: positive = discharge, negative = charge. Enable invert if your sensor is the other way round.",
+          "battery_charge_counter": "Used for the load profile, stored cost and the shadow log."
+        }
+      },
+      "grid": {
+        "title": "Slimme meter",
+        "description": "Smart meter entities. Counters keep import and export apart and feed the load profile from recorder statistics.",
+        "data": {
+          "grid_import_power_entity": "Vermogen afname",
+          "grid_export_power_entity": "Vermogen teruglevering",
+          "grid_import_counters": "Tellers afname (alle tarieven)",
+          "grid_export_counters": "Tellers teruglevering (alle tarieven)"
+        }
+      },
+      "solar": {
+        "title": "Zonneverwachting (optioneel)",
+        "description": "Forecast totals are spread over the day by sun elevation at your HA location. This is a rule of thumb; P90 is a fraction of the expected value.",
+        "data": {
+          "solar_today_remaining_entity": "Resterende opbrengst vandaag",
+          "solar_tomorrow_entity": "Opbrengst morgen",
+          "solar_peak_today_entity": "Piektijd vandaag",
+          "solar_peak_tomorrow_entity": "Piektijd morgen",
+          "pv_p90_fraction": "P90 als fractie van P50"
+        }
+      },
+      "economics": {
+        "title": "Economie",
+        "description": "Elke beslissing gebruikt: marge = ontlaadprijs - laadprijs / rendement - slijtage, en handelt alleen boven de minimale marge.",
+        "data": {
+          "eta_rt": "Rendement heen en terug (AC naar AC)",
+          "wear_ct": "Slijtage per ontladen kWh",
+          "purchase_price_eur": "Aanschafprijs (optioneel, vervangt slijtage)",
+          "warranty_cycles": "Garantiecycli (optioneel)",
+          "depth_of_discharge": "Ontlaaddiepte van de garantie",
+          "min_margin_ct": "Minimale marge",
+          "fallback_load_w": "Huisverbruik zonder historie",
+          "safe_mode": "Veilige modus bij ontbrekende data"
+        },
+        "data_description": {
+          "wear_ct": "Reference: EUR 1000 / (6000 cycles x 5.12 kWh x 0.9 x 0.92) = 4.0 ct. Upper bound if calendar ageing ends the battery first.",
+          "min_margin_ct": "Hurdle per kWh after losses and wear. Default 3 ct."
+        }
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Zonneverwachting",
+        "data": {
+          "solar_today_remaining_entity": "Resterende opbrengst vandaag",
+          "solar_tomorrow_entity": "Opbrengst morgen",
+          "solar_peak_today_entity": "Piektijd vandaag",
+          "solar_peak_tomorrow_entity": "Piektijd morgen",
+          "pv_p90_fraction": "P90 als fractie van P50"
+        }
+      },
+      "economics": {
+        "title": "Economie",
+        "data": {
+          "eta_rt": "Rendement heen en terug (AC naar AC)",
+          "wear_ct": "Slijtage per ontladen kWh",
+          "purchase_price_eur": "Aanschafprijs (optioneel, vervangt slijtage)",
+          "warranty_cycles": "Garantiecycli (optioneel)",
+          "depth_of_discharge": "Ontlaaddiepte van de garantie",
+          "min_margin_ct": "Minimale marge",
+          "fallback_load_w": "Huisverbruik zonder historie",
+          "safe_mode": "Veilige modus bij ontbrekende data"
+        }
+      }
+    }
+  },
+  "selector": {
+    "price_source": {
+      "options": {
+        "tibber_action": "Tibber (action tibber.get_prices)",
+        "sensor_attributes": "Sensor with price attributes"
+      }
+    },
+    "prices_are": {
+      "options": {
+        "all_in": "All-in (incl. fees, tax, VAT)",
+        "market": "Market price (apply NL tariff profile)"
+      }
+    },
+    "export_mode": {
+      "options": {
+        "tariff": "Tariff profile (NL netting until 2027)",
+        "equal": "Gelijk aan afnameprijs",
+        "zero": "Nul"
+      }
+    },
+    "safe_mode": {
+      "options": {
+        "IDLE": "Rust",
+        "SELF_CONSUME": "Eigen verbruik"
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "mode": {
+        "name": "Modus",
+        "state": {
+          "IDLE": "Rust",
+          "SELF_CONSUME": "Eigen verbruik",
+          "ABSORB_PV": "Zon opvangen",
+          "CHARGE_GRID": "Laden van net",
+          "DISCHARGE": "Ontladen"
+        }
+      },
+      "planned_power": {
+        "name": "Gepland vermogen"
+      },
+      "reason": {
+        "name": "Reden"
+      },
+      "explanation": {
+        "name": "Uitleg"
+      },
+      "margin_now": {
+        "name": "Marge nu"
+      },
+      "stored_value": {
+        "name": "Waarde opgeslagen energie"
+      },
+      "stored_cost": {
+        "name": "Kostprijs opgeslagen energie"
+      },
+      "terminal_value": {
+        "name": "Eindwaarde"
+      },
+      "expected_savings": {
+        "name": "Verwachte besparing"
+      },
+      "efficiency": {
+        "name": "Rendement"
+      },
+      "horizon_end": {
+        "name": "Einde horizon"
+      },
+      "pv_forecast_horizon": {
+        "name": "PV-verwachting horizon"
+      },
+      "shadow_agreement": {
+        "name": "Overeenkomst meekijken"
+      },
+      "plan": {
+        "name": "Plan"
+      }
+    }
+  }
+}

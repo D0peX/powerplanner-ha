@@ -10,7 +10,7 @@ from core import reasons
 from core.models import QUARTER, Mode
 from core.planner import plan
 from core.prices import detect_resolution, known_horizon, parse_price_list, parse_tibber_get_prices, to_quarters
-from core.solar import p90_from_p50, spread_total, sun_elevation_deg
+from core.solar import p90_from_p50, solar_noon, spread_total, sun_elevation_deg
 
 AMS = ZoneInfo("Europe/Amsterdam")
 # Generic Dutch location (centre of the country), not the household's.
@@ -113,3 +113,14 @@ def test_spread_remaining_today_over_sun_shape():
 def test_remaining_after_sunset_is_dropped():
     qs = [datetime(2026, 11, 28, 20, 0, tzinfo=AMS) + i * QUARTER for i in range(16)]
     assert sum(v for _, v in spread_total(0.4, qs, LAT, LON)) == 0
+
+
+def test_peak_time_shift_moves_curve():
+    day = datetime(2026, 11, 29, tzinfo=AMS)
+    qs = [day + i * QUARTER for i in range(96)]
+    noon = solar_noon(day, LAT, LON)
+    assert 12 <= noon.astimezone(AMS).hour <= 13
+    shifted = spread_total(2.0, qs, LAT, LON, shift=timedelta(hours=1))
+    peak = max(shifted, key=lambda x: x[1])[0] + QUARTER / 2
+    assert (peak - noon) == pytest.approx(timedelta(hours=1), abs=timedelta(minutes=15))
+    assert sum(v for _, v in shifted) == pytest.approx(2.0)

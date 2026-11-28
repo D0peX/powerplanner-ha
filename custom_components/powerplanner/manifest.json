@@ -1,0 +1,15 @@
+{
+  "domain": "powerplanner",
+  "name": "Powerplanner",
+  "after_dependencies": ["tibber"],
+  "codeowners": ["@D0peX"],
+  "config_flow": true,
+  "dependencies": ["recorder"],
+  "documentation": "https://github.com/D0peX/powerplanner-ha",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/D0peX/powerplanner-ha/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.1.0"
+}

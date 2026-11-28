@@ -12,7 +12,7 @@ Location comes from the caller (HA: `hass.config.latitude/longitude`); never sto
 from __future__ import annotations
 
 import math
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import List, Tuple
 
 from .models import QUARTER
@@ -43,13 +43,22 @@ def sun_weight(start: datetime, lat: float, lon: float) -> float:
     return max(math.sin(math.radians(e)), 0.0)
 
 
-def spread_total(total_kwh: float, quarters: List[datetime], lat: float, lon: float) -> List[Point]:
+def solar_noon(day_start: datetime, lat: float, lon: float) -> datetime:
+    """Quarter midpoint with the highest sun elevation within 24 h from day_start."""
+    qs = [day_start + i * QUARTER for i in range(96)]
+    return max(qs, key=lambda q: sun_elevation_deg(q + QUARTER / 2, lat, lon)) + QUARTER / 2
+
+
+def spread_total(total_kwh: float, quarters: List[datetime], lat: float, lon: float,
+                 shift: timedelta = timedelta(0)) -> List[Point]:
     """Distribute total_kwh over the given quarter starts by sun weight.
 
+    `shift` moves the curve (e.g. forecast peak time minus solar noon for an east/west roof);
+    the sun-down edges are kept by evaluating sin(elevation) at the shifted time.
     If the sun is below the horizon in every quarter, everything is 0 (the total is dropped:
     a remaining-today value after sunset is forecast noise, not energy).
     """
-    w = [sun_weight(q, lat, lon) for q in quarters]
+    w = [sun_weight(q - shift, lat, lon) for q in quarters]
     s = sum(w)
     if total_kwh <= 0 or s <= 0:
         return [(q, 0.0) for q in quarters]

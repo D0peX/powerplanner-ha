@@ -1,0 +1,186 @@
+"""Sensors: current mode/power/reason, economics numbers and the full plan (thin layer)."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from homeassistant.components.sensor import (SensorDeviceClass, SensorEntity,
+                                             SensorEntityDescription, SensorStateClass)
+from homeassistant.const import PERCENTAGE, UnitOfEnergy, UnitOfPower
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
+
+from . import PowerplannerConfigEntry
+from .const import DOMAIN
+from .coordinator import PlannerState, PowerplannerCoordinator
+
+CT_KWH = "ct/kWh"
+MAX_STATE_LEN = 255
+
+
+@dataclass(frozen=True, kw_only=True)
+class PPSensorDescription(SensorEntityDescription):
+    value_fn: Callable[[PlannerState], Any]
+    attrs_fn: Callable[[PlannerState], dict[str, Any]] | None = None
+
+
+def _current_attrs(s: PlannerState) -> dict[str, Any]:
+    c = s.current
+    return {
+        "operating_mode": s.operating_mode,
+        "reason": s.reason,
+        "explanation": s.explanation,
+        "power_w": s.power_w,
+        "margin_ct": s.margin_now_ct,
+        "soc_kwh": s.soc_kwh,
+        "expected_soc_end_kwh": None if c is None else round(c.soc_end_kwh, 3),
+        "warnings": s.warnings,
+    }
+
+
+def _plan_attrs(s: PlannerState) -> dict[str, Any]:
+    if s.plan is None:
+        return {"quarters": [], "partial_horizon": None, "warnings": s.warnings}
+    return {
+        "quarters": [
+            {"start": q.start.isoformat(), "mode": q.mode.value, "power_w": round(q.power_w),
+             "soc_end_kwh": round(q.soc_end_kwh, 2), "grid_kwh": round(q.grid_kwh, 3),
+             "reason": q.reason,
+             "margin_ct": None if q.margin_eur_per_kwh is None else round(q.margin_eur_per_kwh * 100, 1)}
+            for q in s.plan.quarters
+        ],
+        "partial_horizon": s.plan.partial_horizon,
+        "horizon_end": s.horizon_end.isoformat() if s.horizon_end else None,
+        "total_cost_eur": round(s.plan.total_cost_eur, 3),
+        "baseline_cost_eur": round(s.plan.baseline_cost_eur, 3),
+        "load_source": s.load_source,
+        "pv_today_remaining_kwh": s.pv_today_kwh,
+        "pv_tomorrow_kwh": s.pv_tomorrow_kwh,
+        "pv_p90_horizon_kwh": s.pv_p90_horizon_kwh,
+        "battery": s.battery,
+        "warnings": s.warnings,
+    }
+
+
+SENSORS: tuple[PPSensorDescription, ...] = (
+    PPSensorDescription(
+        key="mode", translation_key="mode", device_class=SensorDeviceClass.ENUM,
+        options=["IDLE", "SELF_CONSUME", "ABSORB_PV", "CHARGE_GRID", "DISCHARGE"],
+        value_fn=lambda s: s.mode, attrs_fn=_current_attrs),
+    PPSensorDescription(
+        key="planned_power", translation_key="planned_power", device_class=SensorDeviceClass.POWER,
+        native_unit_of_measurement=UnitOfPower.WATT, state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda s: s.power_w),
+    PPSensorDescription(key="reason", translation_key="reason", value_fn=lambda s: s.reason),
+    PPSensorDescription(
+        key="explanation", translation_key="explanation",
+        value_fn=lambda s: (s.explanation or "")[:MAX_STATE_LEN]),
+    PPSensorDescription(
+        key="margin_now", translation_key="margin_now", native_unit_of_measurement=CT_KWH,
+        state_class=SensorStateClass.MEASUREMENT, suggested_display_precision=1,
+        value_fn=lambda s: s.margin_now_ct),
+    PPSensorDescription(
+        key="stored_value", translation_key="stored_value", native_unit_of_measurement=CT_KWH,
+        state_class=SensorStateClass.MEASUREMENT, suggested_display_precision=1,
+        value_fn=lambda s: s.stored_value_ct),
+    PPSensorDescription(
+        key="stored_cost", translation_key="stored_cost", native_unit_of_measurement=CT_KWH,
+        state_class=SensorStateClass.MEASUREMENT, suggested_display_precision=1,
+        value_fn=lambda s: s.stored_cost_ct,
+        attrs_fn=lambda s: {"note": "sunk cost, explanation only; decisions use stored_value"}),
+    PPSensorDescription(
+        key="terminal_value", translation_key="terminal_value", native_unit_of_measurement=CT_KWH,
+        state_class=SensorStateClass.MEASUREMENT, suggested_display_precision=1,
+        value_fn=lambda s: s.terminal_value_ct),
+    PPSensorDescription(
+        key="expected_savings", translation_key="expected_savings",
+        device_class=SensorDeviceClass.MONETARY, native_unit_of_measurement="EUR",
+        suggested_display_precision=2, value_fn=lambda s: s.expected_savings_eur,
+        attrs_fn=lambda s: {"horizon_end": s.horizon_end.isoformat() if s.horizon_end else None,
+                            "vs": "same horizon without battery, incl. wear"}),
+    PPSensorDescription(
+        key="efficiency", translation_key="efficiency", native_unit_of_measurement=PERCENTAGE,
+        suggested_display_precision=1,
+        value_fn=lambda s: None if s.eta_rt is None else round(s.eta_rt * 100, 1),
+        attrs_fn=lambda s: {
+            "measured_lifetime_uncorrected_pct": None if s.eta_measured_uncorrected is None
+            else round(s.eta_measured_uncorrected * 100, 1),
+            "wear_ct_per_kwh": s.wear_ct, "min_margin_ct_per_kwh": s.min_margin_ct}),
+    PPSensorDescription(
+        key="horizon_end", translation_key="horizon_end", device_class=SensorDeviceClass.TIMESTAMP,
+        value_fn=lambda s: s.horizon_end,
+        attrs_fn=lambda s: {"prices_until": s.prices_until.isoformat() if s.prices_until else None,
+                            "partial_horizon": None if s.plan is None else s.plan.partial_horizon}),
+    PPSensorDescription(
+        key="pv_forecast_horizon", translation_key="pv_forecast_horizon",
+        device_class=SensorDeviceClass.ENERGY, native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+        suggested_display_precision=2,
+        value_fn=lambda s: s.pv_p50_horizon_kwh,
+        attrs_fn=lambda s: {"p90_kwh": s.pv_p90_horizon_kwh, "today_remaining_kwh": s.pv_today_kwh,
+                            "tomorrow_kwh": s.pv_tomorrow_kwh,
+                            "note": "rule of thumb: forecast totals spread by sun elevation"}),
+    PPSensorDescription(
+        key="shadow_agreement", translation_key="shadow_agreement", native_unit_of_measurement=PERCENTAGE,
+        suggested_display_precision=0,
+        value_fn=lambda s: None if s.shadow_summary.get("direction_agreement") is None
+        else round(s.shadow_summary["direction_agreement"] * 100),
+        attrs_fn=lambda s: dict(s.shadow_summary)),
+)
+
+
+class PlanSensor(CoordinatorEntity[PowerplannerCoordinator], SensorEntity):
+    """Full quarter array; excluded from the recorder (attribute size limit)."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "plan"
+    _unrecorded_attributes = frozenset({"quarters", "battery", "warnings"})
+
+    def __init__(self, coordinator: PowerplannerCoordinator, device: DeviceInfo) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.config_entry.entry_id}_plan"
+        self._attr_device_info = device
+
+    @property
+    def native_value(self) -> int:
+        s = self.coordinator.data
+        return 0 if s.plan is None else len(s.plan.quarters)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return _plan_attrs(self.coordinator.data)
+
+
+class PPSensor(CoordinatorEntity[PowerplannerCoordinator], SensorEntity):
+    _attr_has_entity_name = True
+    entity_description: PPSensorDescription
+
+    def __init__(self, coordinator: PowerplannerCoordinator, description: PPSensorDescription,
+                 device: DeviceInfo) -> None:
+        super().__init__(coordinator)
+        self.entity_description = description
+        self._attr_unique_id = f"{coordinator.config_entry.entry_id}_{description.key}"
+        self._attr_device_info = device
+
+    @property
+    def native_value(self) -> Any:
+        return self.entity_description.value_fn(self.coordinator.data)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        fn = self.entity_description.attrs_fn
+        return fn(self.coordinator.data) if fn else None
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: PowerplannerConfigEntry,
+                            async_add_entities: AddConfigEntryEntitiesCallback) -> None:
+    coordinator = entry.runtime_data
+    device = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Powerplanner",
+                        manufacturer="powerplanner-ha", entry_type=DeviceEntryType.SERVICE,
+                        sw_version="0.1.0")
+    entities: list[SensorEntity] = [PPSensor(coordinator, d, device) for d in SENSORS]
+    entities.append(PlanSensor(coordinator, device))
+    async_add_entities(entities)
