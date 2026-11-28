@@ -65,3 +65,19 @@ class TariffProfile:
 NL_2026 = TariffPeriod(date(2026, 1, 1), energy_tax=0.0916, purchase_fee=0.0205, vat=0.21, netting=True)
 NL_2027 = TariffPeriod(date(2027, 1, 1), energy_tax=0.0916, purchase_fee=0.0205, vat=0.21, netting=False)
 NL_DEFAULT = TariffProfile([NL_2026, NL_2027])
+
+
+def nl_profile(energy_tax: float = 0.0916, purchase_fee: float = 0.0205, vat: float = 0.21,
+               export_vat: bool = True, export_fee: float = 0.0, netting_until_2027: bool = True,
+               tz: str = "Europe/Amsterdam") -> TariffProfile:
+    """NL profile from user components (EUR/kWh excl. VAT).
+
+    netting_until_2027=True: saldering until 31 Dec 2026, market-price export from 1 Jan 2027.
+    False: no netting at all (simulate the 2027 rules today).
+    """
+    no_net = TariffPeriod(date(2027, 1, 1) if netting_until_2027 else date(2000, 1, 1), energy_tax,
+                          purchase_fee, vat, netting=False, export_fee=export_fee, export_vat=export_vat)
+    if not netting_until_2027:
+        return TariffProfile([no_net], tz)
+    net = TariffPeriod(date(2000, 1, 1), energy_tax, purchase_fee, vat, netting=True)
+    return TariffProfile([net, no_net], tz)

@@ -1,7 +1,8 @@
-"""Config flow: pick entities per signal (connector-agnostic), then the economic knobs.
+"""Config flow v2: detect known connectors first, ask manual questions only where needed.
 
-Steps: prices -> battery -> grid -> solar -> economics. The options flow edits solar and
-economics later without re-selecting entities. Every knob has a documented default.
+Step 1 (user) shows what was found (Tibber, Marstek units, DSMR meter, Forecast.Solar) and
+the tariff regime. Manual steps appear only for signals set to "manual". The last step holds
+the economic knobs; every knob has a documented default.
 """
 
 from __future__ import annotations
@@ -14,24 +15,26 @@ from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResu
 from homeassistant.core import callback
 from homeassistant.helpers.selector import (BooleanSelector, EntitySelector, EntitySelectorConfig,
                                             NumberSelector, NumberSelectorConfig, NumberSelectorMode,
-                                            SelectSelector, SelectSelectorConfig, SelectSelectorMode,
-                                            TextSelector)
+                                            SelectOptionDict, SelectSelector, SelectSelectorConfig,
+                                            SelectSelectorMode, TextSelector)
 
+from .connectors.presets import dsmr_meter, forecast_solar, marstek_battery, marstek_units
 from .const import (
-    CONF_CAPACITY_KWH, CONF_CHARGE_COUNTER, CONF_DISCHARGE_COUNTER, CONF_DOD, CONF_ETA_RT,
-    CONF_EXPORT_COUNTERS, CONF_EXPORT_MODE, CONF_EXPORT_POWER, CONF_FALLBACK_LOAD_W,
+    CONF_BATTERIES, CONF_BATTERY_PRESET, CONF_CAPACITY_KWH, CONF_CHARGE_COUNTER,
+    CONF_DISCHARGE_COUNTER, CONF_DOD, CONF_ENERGY_TAX_CT, CONF_ETA_RT, CONF_EXPORT_COUNTERS,
+    CONF_EXPORT_FEE_CT, CONF_EXPORT_POWER, CONF_EXPORT_VAT, CONF_FALLBACK_LOAD_W,
     CONF_IMPORT_COUNTERS, CONF_IMPORT_POWER, CONF_MAX_CHARGE_ENTITY, CONF_MAX_CHARGE_W,
-    CONF_MAX_DISCHARGE_ENTITY, CONF_MAX_DISCHARGE_W, CONF_MAX_SOC, CONF_MIN_MARGIN_CT, CONF_MIN_SOC,
-    CONF_POWER_ENTITY, CONF_POWER_INVERT, CONF_PRICE_ATTR_TODAY, CONF_PRICE_ATTR_TOMORROW,
-    CONF_PRICE_ENTITY, CONF_PRICE_SOURCE, CONF_PRICES_ARE, CONF_PURCHASE_PRICE, CONF_PV_P90_FRACTION,
-    CONF_SAFE_MODE, CONF_SOC_ENTITY, CONF_SOLAR_PEAK_TODAY, CONF_SOLAR_PEAK_TOMORROW,
-    CONF_SOLAR_TODAY_REMAINING, CONF_SOLAR_TOMORROW, CONF_TIBBER_HOME, CONF_WARRANTY_CYCLES,
-    CONF_WEAR_CT, DEFAULTS, DOMAIN, PRICE_SOURCE_ATTRIBUTES, PRICE_SOURCE_TIBBER,
+    CONF_MAX_DISCHARGE_ENTITY, CONF_MAX_DISCHARGE_W, CONF_MAX_SOC, CONF_METER_PRESET,
+    CONF_MIN_MARGIN_CT, CONF_MIN_SOC, CONF_POWER_ENTITY, CONF_POWER_INVERT, CONF_PRICE_ATTR_TODAY,
+    CONF_PRICE_ATTR_TOMORROW, CONF_PRICE_ENTITY, CONF_PRICE_SOURCE, CONF_PRICES_ARE,
+    CONF_PURCHASE_FEE_CT, CONF_PURCHASE_PRICE, CONF_PV_P90_FRACTION, CONF_SAFE_MODE,
+    CONF_SOC_ENTITY, CONF_SOLAR_PEAK_TODAY, CONF_SOLAR_PEAK_TOMORROW, CONF_SOLAR_PRESET,
+    CONF_SOLAR_TODAY_REMAINING, CONF_SOLAR_TOMORROW, CONF_TARIFF_MODE,
+    CONF_VAT_PCT, CONF_WARRANTY_CYCLES, CONF_WEAR_CT, DEFAULTS, DOMAIN, PRICE_SOURCE_ATTRIBUTES,
+    PRICE_SOURCE_TIBBER, TARIFF_MODES,
 )
 
-
-SOLAR_OPTIONAL = (CONF_SOLAR_TODAY_REMAINING, CONF_SOLAR_TOMORROW, CONF_SOLAR_PEAK_TODAY,
-                  CONF_SOLAR_PEAK_TOMORROW)
+MANUAL, NONE = "manual", "none"
 
 
 def _num(lo: float, hi: float, step: float, unit: str | None = None) -> NumberSelector:
@@ -41,9 +44,11 @@ def _num(lo: float, hi: float, step: float, unit: str | None = None) -> NumberSe
     return NumberSelector(NumberSelectorConfig(**cfg))
 
 
-def _select(options: list[str], key: str) -> SelectSelector:
-    return SelectSelector(SelectSelectorConfig(options=options, translation_key=key,
-                                               mode=SelectSelectorMode.DROPDOWN))
+def _select(options: list[str] | list[SelectOptionDict], key: str | None, multiple: bool = False) -> SelectSelector:
+    cfg: dict[str, Any] = {"options": options, "mode": SelectSelectorMode.DROPDOWN, "multiple": multiple}
+    if key:
+        cfg["translation_key"] = key
+    return SelectSelector(SelectSelectorConfig(**cfg))
 
 
 def _ent(domain: str | list[str], device_class: str | None = None, multiple: bool = False) -> EntitySelector:
@@ -54,61 +59,12 @@ def _ent(domain: str | list[str], device_class: str | None = None, multiple: boo
 
 
 def _opt(key: str, current: dict[str, Any]) -> vol.Optional:
-    """Optional field pre-filled with the current value (no default: may be cleared)."""
     val = current.get(key)
     return vol.Optional(key, description={"suggested_value": val} if val not in (None, "", []) else None)
 
 
 def _req(key: str, current: dict[str, Any]) -> vol.Required:
     return vol.Required(key, default=current.get(key, DEFAULTS.get(key)))
-
-
-def prices_schema(c: dict[str, Any]) -> vol.Schema:
-    return vol.Schema({
-        _req(CONF_PRICE_SOURCE, c): _select([PRICE_SOURCE_TIBBER, PRICE_SOURCE_ATTRIBUTES], CONF_PRICE_SOURCE),
-        _opt(CONF_TIBBER_HOME, c): TextSelector(),
-        _opt(CONF_PRICE_ENTITY, c): _ent("sensor"),
-        _req(CONF_PRICE_ATTR_TODAY, c): TextSelector(),
-        _req(CONF_PRICE_ATTR_TOMORROW, c): TextSelector(),
-        _req(CONF_PRICES_ARE, c): _select(["all_in", "market"], CONF_PRICES_ARE),
-        _req(CONF_EXPORT_MODE, c): _select(["tariff", "equal", "zero"], CONF_EXPORT_MODE),
-    })
-
-
-def battery_schema(c: dict[str, Any]) -> vol.Schema:
-    return vol.Schema({
-        vol.Required(CONF_SOC_ENTITY, default=c.get(CONF_SOC_ENTITY, vol.UNDEFINED)): _ent("sensor", "battery"),
-        vol.Required(CONF_POWER_ENTITY, default=c.get(CONF_POWER_ENTITY, vol.UNDEFINED)): _ent("sensor", "power"),
-        _req(CONF_POWER_INVERT, c): BooleanSelector(),
-        _req(CONF_CAPACITY_KWH, c): _num(0.5, 100, 0.01, "kWh"),
-        _opt(CONF_MAX_CHARGE_ENTITY, c): _ent(["number", "sensor"]),
-        _opt(CONF_MAX_DISCHARGE_ENTITY, c): _ent(["number", "sensor"]),
-        _req(CONF_MAX_CHARGE_W, c): _num(0, 20000, 1, "W"),
-        _req(CONF_MAX_DISCHARGE_W, c): _num(0, 20000, 1, "W"),
-        _req(CONF_MIN_SOC, c): _num(0, 50, 1, "%"),
-        _req(CONF_MAX_SOC, c): _num(50, 100, 1, "%"),
-        _opt(CONF_CHARGE_COUNTER, c): _ent("sensor", "energy"),
-        _opt(CONF_DISCHARGE_COUNTER, c): _ent("sensor", "energy"),
-    })
-
-
-def grid_schema(c: dict[str, Any]) -> vol.Schema:
-    return vol.Schema({
-        _opt(CONF_IMPORT_POWER, c): _ent("sensor", "power"),
-        _opt(CONF_EXPORT_POWER, c): _ent("sensor", "power"),
-        _opt(CONF_IMPORT_COUNTERS, c): _ent("sensor", "energy", multiple=True),
-        _opt(CONF_EXPORT_COUNTERS, c): _ent("sensor", "energy", multiple=True),
-    })
-
-
-def solar_schema(c: dict[str, Any]) -> vol.Schema:
-    return vol.Schema({
-        _opt(CONF_SOLAR_TODAY_REMAINING, c): _ent("sensor", "energy"),
-        _opt(CONF_SOLAR_TOMORROW, c): _ent("sensor", "energy"),
-        _opt(CONF_SOLAR_PEAK_TODAY, c): _ent("sensor", "timestamp"),
-        _opt(CONF_SOLAR_PEAK_TOMORROW, c): _ent("sensor", "timestamp"),
-        _req(CONF_PV_P90_FRACTION, c): _num(0, 1, 0.05),
-    })
 
 
 def economics_schema(c: dict[str, Any]) -> vol.Schema:
@@ -119,59 +75,181 @@ def economics_schema(c: dict[str, Any]) -> vol.Schema:
         _opt(CONF_WARRANTY_CYCLES, c): _num(0, 20000, 1),
         _req(CONF_DOD, c): _num(0.5, 1.0, 0.01),
         _req(CONF_MIN_MARGIN_CT, c): _num(0, 30, 0.1, "ct/kWh"),
+        _req(CONF_MIN_SOC, c): _num(0, 50, 1, "%"),
+        _req(CONF_MAX_SOC, c): _num(50, 100, 1, "%"),
+        _req(CONF_TARIFF_MODE, c): _select(TARIFF_MODES, CONF_TARIFF_MODE),
+        _req(CONF_PURCHASE_FEE_CT, c): _num(0, 20, 0.01, "ct/kWh"),
+        _req(CONF_ENERGY_TAX_CT, c): _num(0, 30, 0.01, "ct/kWh"),
+        _req(CONF_VAT_PCT, c): _num(0, 30, 0.1, "%"),
+        _req(CONF_EXPORT_VAT, c): BooleanSelector(),
+        _req(CONF_EXPORT_FEE_CT, c): _num(0, 20, 0.01, "ct/kWh"),
+        _req(CONF_PV_P90_FRACTION, c): _num(0, 1, 0.05),
         _req(CONF_FALLBACK_LOAD_W, c): _num(0, 10000, 10, "W"),
         _req(CONF_SAFE_MODE, c): _select(["IDLE", "SELF_CONSUME"], CONF_SAFE_MODE),
     })
 
 
 class PowerplannerConfigFlow(ConfigFlow, domain=DOMAIN):
-    VERSION = 1
+    VERSION = 2
 
     def __init__(self) -> None:
-        self._data: dict[str, Any] = {}
+        self._data: dict[str, Any] = {CONF_BATTERIES: []}
+        self._pending: list[str] = []
+        self._found: dict[str, Any] = {}
+
+    # ------------------------------------------------------------------ detection
+    def _detect(self) -> None:
+        ids = self.hass.states.async_entity_ids()
+        self._found = {
+            "tibber": self.hass.services.has_service("tibber", "get_prices"),
+            "marstek": marstek_units(ids),
+            "dsmr": dsmr_meter(ids),
+            "forecast_solar": forecast_solar(ids),
+        }
+
+    def _summary(self) -> str:
+        f = self._found
+        return "\n".join([
+            f"- Prices: {'Tibber (tibber.get_prices)' if f['tibber'] else 'no Tibber found'}",
+            f"- Battery: {', '.join('Marstek ' + u for u in f['marstek']) or 'no known battery found'}",
+            f"- Meter: {f['dsmr']['import_power'] if f['dsmr'] else 'no DSMR meter found'}",
+            f"- Solar: {f['forecast_solar']['today_remaining'] if f['forecast_solar'] else 'no Forecast.Solar found'}",
+        ])
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if not self._found:
+            self._detect()
+        f = self._found
         errors: dict[str, str] = {}
         if user_input is not None:
-            src = user_input[CONF_PRICE_SOURCE]
-            if src == PRICE_SOURCE_TIBBER and not self.hass.services.has_service("tibber", "get_prices"):
+            batt = user_input[CONF_BATTERY_PRESET]
+            if not batt:
+                errors[CONF_BATTERY_PRESET] = "battery_required"
+            elif MANUAL in batt and len(batt) > 1:
+                errors[CONF_BATTERY_PRESET] = "manual_exclusive"
+            elif user_input[CONF_PRICE_SOURCE] == PRICE_SOURCE_TIBBER and not f["tibber"]:
                 errors["base"] = "tibber_missing"
-            elif src == PRICE_SOURCE_ATTRIBUTES and not user_input.get(CONF_PRICE_ENTITY):
-                errors[CONF_PRICE_ENTITY] = "required_for_source"
             else:
-                self._data.update(user_input)
-                return await self.async_step_battery()
-        return self.async_show_form(step_id="user", data_schema=prices_schema(user_input or self._data),
-                                    errors=errors)
+                return await self._apply_presets(user_input)
+
+        price_opts = ([PRICE_SOURCE_TIBBER] if f["tibber"] else []) + [PRICE_SOURCE_ATTRIBUTES]
+        batt_opts = [SelectOptionDict(value=u, label=f"Marstek {u} (Modbus TCP package)") for u in f["marstek"]]
+        batt_opts.append(SelectOptionDict(value=MANUAL, label="Manual entity selection"))
+        meter_opts = (["dsmr"] if f["dsmr"] else []) + [MANUAL, NONE]
+        solar_opts = (["forecast_solar"] if f["forecast_solar"] else []) + [MANUAL, NONE]
+        schema = vol.Schema({
+            vol.Required(CONF_PRICE_SOURCE, default=price_opts[0]): _select(price_opts, CONF_PRICE_SOURCE),
+            vol.Required(CONF_BATTERY_PRESET, default=f["marstek"] or [MANUAL]): _select(batt_opts, None, multiple=True),
+            vol.Required(CONF_METER_PRESET, default=meter_opts[0]): _select(meter_opts, CONF_METER_PRESET),
+            vol.Required(CONF_SOLAR_PRESET, default=solar_opts[0]): _select(solar_opts, CONF_SOLAR_PRESET),
+            vol.Required(CONF_TARIFF_MODE, default=DEFAULTS[CONF_TARIFF_MODE]): _select(TARIFF_MODES, CONF_TARIFF_MODE),
+        })
+        return self.async_show_form(step_id="user", data_schema=schema, errors=errors,
+                                    description_placeholders={"found": self._summary()})
+
+    async def _apply_presets(self, ui: dict[str, Any]) -> ConfigFlowResult:
+        f, d = self._found, self._data
+        d[CONF_PRICE_SOURCE] = ui[CONF_PRICE_SOURCE]
+        d[CONF_TARIFF_MODE] = ui[CONF_TARIFF_MODE]
+        d[CONF_PRICES_ARE] = "all_in"  # Tibber prices are all-in; asked only for sensor attributes
+        if ui[CONF_PRICE_SOURCE] == PRICE_SOURCE_ATTRIBUTES:
+            self._pending.append("prices")
+        if MANUAL in ui[CONF_BATTERY_PRESET]:
+            self._pending.append("battery")
+        else:
+            d[CONF_BATTERIES] = [marstek_battery(u) for u in ui[CONF_BATTERY_PRESET]]
+        meter = ui[CONF_METER_PRESET]
+        if meter == "dsmr" and f["dsmr"]:
+            m = f["dsmr"]
+            d.update({CONF_IMPORT_POWER: m["import_power"], CONF_EXPORT_POWER: m["export_power"],
+                      CONF_IMPORT_COUNTERS: m["import_counters"], CONF_EXPORT_COUNTERS: m["export_counters"]})
+        elif meter == MANUAL:
+            self._pending.append("grid")
+        solar = ui[CONF_SOLAR_PRESET]
+        if solar == "forecast_solar" and f["forecast_solar"]:
+            s = f["forecast_solar"]
+            d.update({CONF_SOLAR_TODAY_REMAINING: s.get("today_remaining"), CONF_SOLAR_TOMORROW: s.get("tomorrow"),
+                      CONF_SOLAR_PEAK_TODAY: s.get("peak_today"), CONF_SOLAR_PEAK_TOMORROW: s.get("peak_tomorrow")})
+        elif solar == MANUAL:
+            self._pending.append("solar")
+        self._pending.append("economics")
+        return await self._next()
+
+    async def _next(self) -> ConfigFlowResult:
+        step = self._pending.pop(0)
+        return await getattr(self, f"async_step_{step}")()
+
+    # ------------------------------------------------------------------ manual steps
+    async def async_step_prices(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if user_input is not None:
+            self._data.update(user_input)
+            return await self._next()
+        c = {**DEFAULTS, **self._data}
+        return self.async_show_form(step_id="prices", data_schema=vol.Schema({
+            vol.Required(CONF_PRICE_ENTITY): _ent("sensor"),
+            _req(CONF_PRICE_ATTR_TODAY, c): TextSelector(),
+            _req(CONF_PRICE_ATTR_TOMORROW, c): TextSelector(),
+            _req(CONF_PRICES_ARE, c): _select(["all_in", "market"], CONF_PRICES_ARE),
+        }))
 
     async def async_step_battery(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if user_input is not None:
+            u = user_input
+            self._data[CONF_BATTERIES] = [{
+                "name": "Battery", "soc": u[CONF_SOC_ENTITY], "power": u[CONF_POWER_ENTITY],
+                "invert": u.get(CONF_POWER_INVERT, False), "capacity_kwh": u[CONF_CAPACITY_KWH],
+                "max_charge_entity": u.get(CONF_MAX_CHARGE_ENTITY),
+                "max_discharge_entity": u.get(CONF_MAX_DISCHARGE_ENTITY),
+                "max_charge_w": u[CONF_MAX_CHARGE_W], "max_discharge_w": u[CONF_MAX_DISCHARGE_W],
+                "charge_counter": u.get(CONF_CHARGE_COUNTER), "discharge_counter": u.get(CONF_DISCHARGE_COUNTER),
+            }]
+            return await self._next()
+        c = DEFAULTS
+        return self.async_show_form(step_id="battery", data_schema=vol.Schema({
+            vol.Required(CONF_SOC_ENTITY): _ent("sensor", "battery"),
+            vol.Required(CONF_POWER_ENTITY): _ent("sensor", "power"),
+            _req(CONF_POWER_INVERT, c): BooleanSelector(),
+            _req(CONF_CAPACITY_KWH, c): _num(0.5, 100, 0.01, "kWh"),
+            vol.Optional(CONF_MAX_CHARGE_ENTITY): _ent(["number", "sensor"]),
+            vol.Optional(CONF_MAX_DISCHARGE_ENTITY): _ent(["number", "sensor"]),
+            _req(CONF_MAX_CHARGE_W, c): _num(0, 20000, 1, "W"),
+            _req(CONF_MAX_DISCHARGE_W, c): _num(0, 20000, 1, "W"),
+            vol.Optional(CONF_CHARGE_COUNTER): _ent("sensor", "energy"),
+            vol.Optional(CONF_DISCHARGE_COUNTER): _ent("sensor", "energy"),
+        }))
+
+    async def async_step_grid(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if user_input is not None:
+            self._data.update(user_input)
+            return await self._next()
+        return self.async_show_form(step_id="grid", data_schema=vol.Schema({
+            vol.Optional(CONF_IMPORT_POWER): _ent("sensor", "power"),
+            vol.Optional(CONF_EXPORT_POWER): _ent("sensor", "power"),
+            vol.Optional(CONF_IMPORT_COUNTERS): _ent("sensor", "energy", multiple=True),
+            vol.Optional(CONF_EXPORT_COUNTERS): _ent("sensor", "energy", multiple=True),
+        }))
+
+    async def async_step_solar(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if user_input is not None:
+            self._data.update(user_input)
+            return await self._next()
+        return self.async_show_form(step_id="solar", data_schema=vol.Schema({
+            vol.Optional(CONF_SOLAR_TODAY_REMAINING): _ent("sensor", "energy"),
+            vol.Optional(CONF_SOLAR_TOMORROW): _ent("sensor", "energy"),
+            vol.Optional(CONF_SOLAR_PEAK_TODAY): _ent("sensor", "timestamp"),
+            vol.Optional(CONF_SOLAR_PEAK_TOMORROW): _ent("sensor", "timestamp"),
+        }))
+
+    async def async_step_economics(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
         if user_input is not None:
             if user_input[CONF_MIN_SOC] >= user_input[CONF_MAX_SOC]:
                 errors["base"] = "soc_range"
             else:
                 self._data.update(user_input)
-                return await self.async_step_grid()
-        return self.async_show_form(step_id="battery", data_schema=battery_schema(user_input or self._data),
-                                    errors=errors)
-
-    async def async_step_grid(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        if user_input is not None:
-            self._data.update(user_input)
-            return await self.async_step_solar()
-        return self.async_show_form(step_id="grid", data_schema=grid_schema(self._data))
-
-    async def async_step_solar(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        if user_input is not None:
-            self._data.update(user_input)
-            return await self.async_step_economics()
-        return self.async_show_form(step_id="solar", data_schema=solar_schema(self._data))
-
-    async def async_step_economics(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        if user_input is not None:
-            self._data.update(user_input)
-            return self.async_create_entry(title="Powerplanner", data=self._data)
-        return self.async_show_form(step_id="economics", data_schema=economics_schema(self._data))
+                return self.async_create_entry(title="Powerplanner", data=self._data)
+        c = {**DEFAULTS, **self._data}
+        return self.async_show_form(step_id="economics", data_schema=economics_schema(c), errors=errors)
 
     @staticmethod
     @callback
@@ -180,26 +258,13 @@ class PowerplannerConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class PowerplannerOptionsFlow(OptionsFlow):
-    """Edit solar and economics; entity wiring changes go through reconfigure (later)."""
-
-    def __init__(self) -> None:
-        self._opts: dict[str, Any] = {}
-
-    def _current(self) -> dict[str, Any]:
-        return {**DEFAULTS, **self.config_entry.data, **self.config_entry.options, **self._opts}
+    """Edit economics and tariff. Entity wiring: remove and re-add (reconfigure later)."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
-            self._opts.update(user_input)
-            for key in SOLAR_OPTIONAL:  # a cleared optional field must override entry.data
-                self._opts.setdefault(key, None)
-            return await self.async_step_economics()
-        return self.async_show_form(step_id="init", data_schema=solar_schema(self._current()))
-
-    async def async_step_economics(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        if user_input is not None:
-            self._opts.update(user_input)
-            for key in (CONF_PURCHASE_PRICE, CONF_WARRANTY_CYCLES):
-                self._opts.setdefault(key, None)
-            return self.async_create_entry(data=self._opts)
-        return self.async_show_form(step_id="economics", data_schema=economics_schema(self._current()))
+            opts = dict(user_input)
+            for key in (CONF_PURCHASE_PRICE, CONF_WARRANTY_CYCLES):  # cleared field overrides data
+                opts.setdefault(key, None)
+            return self.async_create_entry(data=opts)
+        c = {**DEFAULTS, **self.config_entry.data, **self.config_entry.options}
+        return self.async_show_form(step_id="init", data_schema=economics_schema(c))

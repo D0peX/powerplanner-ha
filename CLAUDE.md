@@ -526,6 +526,16 @@ Live read-only dry run on the reference install (28 Nov 18:56): holds at 35.9 ct
 (`HOLD_FOR_LATER_PEAK`, stored value 36.4 ct), discharges in 6 quarters of the 29 Nov 17:45-20:15
 peak (43.5 ct), expected EUR 0.55 incl. wear. Load profile 1.5-2.7 kWh/h (heat pump).
 
+v0.2 (28 Nov 2026): config flow v2 detects connectors (`connectors/presets.py`, pure):
+Tibber action, Marstek fonske units m1..mN (several units = one virtual battery, capacity and
+limits summed), DSMR meter (English entity names), Forecast.Solar. Manual steps only where
+chosen. Tariff regime `nl_auto` / `nl_no_netting` (2027 rules now) / `equal` / `zero`, with
+supplier fee, energy tax, VAT, export VAT and feed-in cost as knobs (`core.tariff.nl_profile`).
+Sensors get fixed ids `sensor.powerplanner_*` (HA otherwise prefixes the area name).
+Bug found live: v1 let the user mark Tibber prices as "market", which added fee, tax and VAT a
+second time (57 ct instead of 36 ct). Tibber is now always all-in; migration v1 -> v2 fixes the
+entry and resets the stored-cost tracker. Regression test in `tests/ha`.
+
 Known gaps (next steps):
 - Load profile is net load (PV of past days included), PV forecast is subtracted again:
   underestimates daytime load on sunny days. Planned discharge shows ~922 W instead of 1000 W

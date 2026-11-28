@@ -142,6 +142,7 @@ class PlanSensor(CoordinatorEntity[PowerplannerCoordinator], SensorEntity):
     def __init__(self, coordinator: PowerplannerCoordinator, device: DeviceInfo) -> None:
         super().__init__(coordinator)
         self._attr_unique_id = f"{coordinator.config_entry.entry_id}_plan"
+        self.entity_id = f"sensor.{DOMAIN}_plan"
         self._attr_device_info = device
 
     @property
@@ -163,6 +164,7 @@ class PPSensor(CoordinatorEntity[PowerplannerCoordinator], SensorEntity):
         super().__init__(coordinator)
         self.entity_description = description
         self._attr_unique_id = f"{coordinator.config_entry.entry_id}_{description.key}"
+        self.entity_id = f"sensor.{DOMAIN}_{description.key}"  # stable prefix, no area name
         self._attr_device_info = device
 
     @property
@@ -180,7 +182,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: PowerplannerConfigEntry,
     coordinator = entry.runtime_data
     device = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Powerplanner",
                         manufacturer="powerplanner-ha", entry_type=DeviceEntryType.SERVICE,
-                        sw_version="0.1.0")
+                        sw_version="0.2.0")
     entities: list[SensorEntity] = [PPSensor(coordinator, d, device) for d in SENSORS]
     entities.append(PlanSensor(coordinator, device))
     async_add_entities(entities)

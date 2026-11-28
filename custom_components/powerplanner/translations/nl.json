@@ -4,32 +4,42 @@
       "single_instance_allowed": "Powerplanner is al ingesteld."
     },
     "error": {
-      "tibber_missing": "The action tibber.get_prices is not available. Set up the Tibber integration or choose another price source.",
-      "required_for_source": "Required for this price source.",
-      "soc_range": "Minimum SOC must be below maximum SOC."
+      "tibber_missing": "De actie tibber.get_prices is niet beschikbaar. Stel de Tibber-integratie in of kies een andere prijsbron.",
+      "battery_required": "Kies minstens één accu, of handmatig.",
+      "manual_exclusive": "Kies gevonden accu's of handmatig, niet allebei.",
+      "soc_range": "Minimale SOC moet lager zijn dan maximale SOC."
     },
     "step": {
       "user": {
-        "title": "Prijzen",
-        "description": "Waar de planner de prijzen van vandaag en morgen per kwartier of uur vandaan haalt. Powerplanner start in meekijkmodus: hij leest, plant en legt uit, en stuurt nooit een apparaat aan.",
+        "title": "Powerplanner",
+        "description": "Powerplanner start in meekijkmodus: hij leest, plant en legt uit, en stuurt nooit een apparaat aan.\n\nGevonden in deze Home Assistant:\n{found}\n\nKies alleen handmatig waar de herkenning niet past.",
         "data": {
-          "price_source": "Prijsbron",
-          "tibber_home": "Naam Tibber-huis (alleen bij meerdere huizen)",
-          "price_entity": "Prijssensor met verwachting in attributen",
-          "price_attr_today": "Attribuut met prijzen vandaag",
-          "price_attr_tomorrow": "Attribuut met prijzen morgen",
-          "prices_are": "Prijzen zijn",
-          "export_mode": "Terugleverprijs"
+          "price_source": "Prijzen",
+          "battery_preset": "Accu",
+          "meter_preset": "Slimme meter",
+          "solar_preset": "Zonneverwachting",
+          "tariff_mode": "Tariefregime"
         },
         "data_description": {
-          "price_source": "Tibber: the action tibber.get_prices (15 min, all-in). Sensor attributes: e.g. Nord Pool raw_today/raw_tomorrow.",
-          "prices_are": "All-in = incl. supplier fee, energy tax and VAT. Market = bare market price; the NL tariff profile adds the rest.",
-          "export_mode": "Tariff profile: NL netting until 31 Dec 2026, market price from 2027. Equal: export = import. Zero: export earns nothing."
+          "battery_preset": "Meerdere accu's worden als één accu gepland (capaciteit en vermogens opgeteld).",
+          "tariff_mode": "NL automatisch: salderen tot en met 31 dec 2026, teruglevering tegen marktprijs vanaf 1 jan 2027. Kies 'NL zonder salderen' om het gedrag van 2027 nu al te zien."
+        }
+      },
+      "prices": {
+        "title": "Prijssensor",
+        "data": {
+          "price_entity": "Sensor met prijslijst in attributen",
+          "price_attr_today": "Attribuut met prijzen vandaag",
+          "price_attr_tomorrow": "Attribuut met prijzen morgen",
+          "prices_are": "Prijzen zijn"
+        },
+        "data_description": {
+          "prices_are": "All-in = incl. opslag, energiebelasting en btw. Markt = kale marktprijs; de tariefcomponenten worden opgeteld."
         }
       },
       "battery": {
-        "title": "Accu (entiteiten van de connector)",
-        "description": "Entities of your battery connector. Power limits are read from the connector when given; the numbers below are only a fallback.",
+        "title": "Accu (handmatig)",
+        "description": "Vermogensgrenzen worden uit de entiteiten gelezen als die zijn opgegeven; de getallen zijn alleen een terugval.",
         "data": {
           "soc_entity": "Laadtoestand (%)",
           "battery_power_entity": "AC-vermogen accu",
@@ -37,21 +47,17 @@
           "capacity_kwh": "Capaciteit",
           "max_charge_entity": "Entiteit max laadvermogen",
           "max_discharge_entity": "Entiteit max ontlaadvermogen",
-          "max_charge_w": "Max laadvermogen (reserve)",
-          "max_discharge_w": "Max ontlaadvermogen (reserve)",
-          "min_soc_pct": "Minimale SOC (hardwaregrens)",
-          "max_soc_pct": "Maximale SOC",
+          "max_charge_w": "Max laadvermogen (terugval)",
+          "max_discharge_w": "Max ontlaadvermogen (terugval)",
           "battery_charge_counter": "Totaal geladen energie",
           "battery_discharge_counter": "Totaal ontladen energie"
         },
         "data_description": {
-          "battery_power_entity": "Convention: positive = discharge, negative = charge. Enable invert if your sensor is the other way round.",
-          "battery_charge_counter": "Used for the load profile, stored cost and the shadow log."
+          "battery_power_entity": "Conventie: positief = ontladen, negatief = laden. Zet omdraaien aan als je sensor andersom werkt."
         }
       },
       "grid": {
-        "title": "Slimme meter",
-        "description": "Smart meter entities. Counters keep import and export apart and feed the load profile from recorder statistics.",
+        "title": "Slimme meter (handmatig)",
         "data": {
           "grid_import_power_entity": "Vermogen afname",
           "grid_export_power_entity": "Vermogen teruglevering",
@@ -60,19 +66,17 @@
         }
       },
       "solar": {
-        "title": "Zonneverwachting (optioneel)",
-        "description": "Forecast totals are spread over the day by sun elevation at your HA location. This is a rule of thumb; P90 is a fraction of the expected value.",
+        "title": "Zonneverwachting (handmatig)",
         "data": {
           "solar_today_remaining_entity": "Resterende opbrengst vandaag",
           "solar_tomorrow_entity": "Opbrengst morgen",
           "solar_peak_today_entity": "Piektijd vandaag",
-          "solar_peak_tomorrow_entity": "Piektijd morgen",
-          "pv_p90_fraction": "P90 als fractie van P50"
+          "solar_peak_tomorrow_entity": "Piektijd morgen"
         }
       },
       "economics": {
         "title": "Economie",
-        "description": "Elke beslissing gebruikt: marge = ontlaadprijs - laadprijs / rendement - slijtage, en handelt alleen boven de minimale marge.",
+        "description": "De accu doet alleen iets als het loont: marge = ontlaadprijs - laadprijs / rendement - slijtage, en alleen boven de minimale marge. Anders blijft hij stil en zegt hij waarom.",
         "data": {
           "eta_rt": "Rendement heen en terug (AC naar AC)",
           "wear_ct": "Slijtage per ontladen kWh",
@@ -80,12 +84,23 @@
           "warranty_cycles": "Garantiecycli (optioneel)",
           "depth_of_discharge": "Ontlaaddiepte van de garantie",
           "min_margin_ct": "Minimale marge",
+          "min_soc_pct": "Minimale SOC (hardwaregrens)",
+          "max_soc_pct": "Maximale SOC",
+          "tariff_mode": "Tariefregime",
+          "purchase_fee_ct": "Inkoopvergoeding leverancier (excl. btw)",
+          "energy_tax_ct": "Energiebelasting (excl. btw)",
+          "vat_pct": "Btw",
+          "export_vat": "Btw verrekend over teruglevering (vanaf 2027)",
+          "export_fee_ct": "Terugleverkosten per kWh (excl. btw)",
+          "pv_p90_fraction": "Zon P90 als fractie van P50",
           "fallback_load_w": "Huisverbruik zonder historie",
           "safe_mode": "Veilige modus bij ontbrekende data"
         },
         "data_description": {
-          "wear_ct": "Reference: EUR 1000 / (6000 cycles x 5.12 kWh x 0.9 x 0.92) = 4.0 ct. Upper bound if calendar ageing ends the battery first.",
-          "min_margin_ct": "Hurdle per kWh after losses and wear. Default 3 ct."
+          "wear_ct": "Voorbeeld: EUR 1000 / (6000 cycli x 5,12 kWh x 0,9 x 0,92) = 4,0 ct. Een bovengrens als veroudering in jaren de accu eerder beëindigt.",
+          "min_margin_ct": "Drempel per kWh na verlies en slijtage. Standaard 3 ct.",
+          "purchase_fee_ct": "Hiermee wordt de marktprijs uit all-in prijzen teruggerekend; die bepaalt de terugleverprijs na het salderen. Controleer je factuur.",
+          "energy_tax_ct": "2026: 9,16 ct excl. btw. Aanpassen zodra het tarief voor 2027 bekend is."
         }
       }
     }
@@ -93,17 +108,7 @@
   "options": {
     "step": {
       "init": {
-        "title": "Zonneverwachting",
-        "data": {
-          "solar_today_remaining_entity": "Resterende opbrengst vandaag",
-          "solar_tomorrow_entity": "Opbrengst morgen",
-          "solar_peak_today_entity": "Piektijd vandaag",
-          "solar_peak_tomorrow_entity": "Piektijd morgen",
-          "pv_p90_fraction": "P90 als fractie van P50"
-        }
-      },
-      "economics": {
-        "title": "Economie",
+        "title": "Economie en tarief",
         "data": {
           "eta_rt": "Rendement heen en terug (AC naar AC)",
           "wear_ct": "Slijtage per ontladen kWh",
@@ -111,6 +116,15 @@
           "warranty_cycles": "Garantiecycli (optioneel)",
           "depth_of_discharge": "Ontlaaddiepte van de garantie",
           "min_margin_ct": "Minimale marge",
+          "min_soc_pct": "Minimale SOC (hardwaregrens)",
+          "max_soc_pct": "Maximale SOC",
+          "tariff_mode": "Tariefregime",
+          "purchase_fee_ct": "Inkoopvergoeding leverancier (excl. btw)",
+          "energy_tax_ct": "Energiebelasting (excl. btw)",
+          "vat_pct": "Btw",
+          "export_vat": "Btw verrekend over teruglevering (vanaf 2027)",
+          "export_fee_ct": "Terugleverkosten per kWh (excl. btw)",
+          "pv_p90_fraction": "Zon P90 als fractie van P50",
           "fallback_load_w": "Huisverbruik zonder historie",
           "safe_mode": "Veilige modus bij ontbrekende data"
         }
@@ -120,21 +134,36 @@
   "selector": {
     "price_source": {
       "options": {
-        "tibber_action": "Tibber (action tibber.get_prices)",
-        "sensor_attributes": "Sensor with price attributes"
+        "tibber_action": "Tibber (actie tibber.get_prices)",
+        "sensor_attributes": "Sensor met prijzen in attributen (bijv. Nord Pool)"
+      }
+    },
+    "meter_preset": {
+      "options": {
+        "dsmr": "DSMR slimme meter (gevonden)",
+        "manual": "Entiteiten handmatig kiezen",
+        "none": "Geen"
+      }
+    },
+    "solar_preset": {
+      "options": {
+        "forecast_solar": "Forecast.Solar (gevonden)",
+        "manual": "Entiteiten handmatig kiezen",
+        "none": "Geen"
+      }
+    },
+    "tariff_mode": {
+      "options": {
+        "nl_auto": "NL automatisch: salderen t/m 31 dec 2026, geen salderen vanaf 1 jan 2027",
+        "nl_no_netting": "NL zonder salderen (regels van 2027 nu al)",
+        "equal": "Terugleverprijs gelijk aan afnameprijs",
+        "zero": "Teruglevering levert niets op"
       }
     },
     "prices_are": {
       "options": {
-        "all_in": "All-in (incl. fees, tax, VAT)",
-        "market": "Market price (apply NL tariff profile)"
-      }
-    },
-    "export_mode": {
-      "options": {
-        "tariff": "Tariff profile (NL netting until 2027)",
-        "equal": "Gelijk aan afnameprijs",
-        "zero": "Nul"
+        "all_in": "All-in (incl. opslag, belasting, btw)",
+        "market": "Marktprijs (tariefcomponenten optellen)"
       }
     },
     "safe_mode": {

@@ -25,17 +25,16 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
 from .const import (
-    CONF_CAPACITY_KWH, CONF_CHARGE_COUNTER, CONF_DISCHARGE_COUNTER, CONF_DOD, CONF_ETA_RT,
-    CONF_EXPORT_COUNTERS, CONF_EXPORT_MODE, CONF_EXPORT_POWER, CONF_FALLBACK_LOAD_W,
-    CONF_IMPORT_COUNTERS, CONF_IMPORT_POWER, CONF_MAX_CHARGE_ENTITY, CONF_MAX_CHARGE_W,
-    CONF_MAX_DISCHARGE_ENTITY, CONF_MAX_DISCHARGE_W, CONF_MAX_SOC, CONF_MIN_MARGIN_CT, CONF_MIN_SOC,
-    CONF_POWER_ENTITY, CONF_POWER_INVERT, CONF_PRICE_ATTR_TODAY, CONF_PRICE_ATTR_TOMORROW,
-    CONF_PRICE_ENTITY, CONF_PRICE_SOURCE, CONF_PRICES_ARE, CONF_PURCHASE_PRICE, CONF_PV_P90_FRACTION,
-    CONF_SAFE_MODE, CONF_SOC_ENTITY, CONF_SOLAR_PEAK_TODAY, CONF_SOLAR_PEAK_TOMORROW,
-    CONF_SOLAR_TODAY_REMAINING, CONF_SOLAR_TOMORROW, CONF_TIBBER_HOME, CONF_WARRANTY_CYCLES,
-    CONF_WEAR_CT, DEFAULTS, DOMAIN, PRICE_REFRESH_MINUTES, PRICE_RETRY_MINUTES,
-    PRICE_SOURCE_ATTRIBUTES, PRICE_SOURCE_TIBBER, PROFILE_DAYS, PROFILE_REFRESH_HOURS, PUBLISH_HOUR,
-    STORAGE_VERSION, VALUE_MAX_AGE_MINUTES,
+    CONF_BATTERIES, CONF_DOD, CONF_ENERGY_TAX_CT, CONF_ETA_RT, CONF_EXPORT_COUNTERS,
+    CONF_EXPORT_FEE_CT, CONF_EXPORT_POWER, CONF_EXPORT_VAT, CONF_FALLBACK_LOAD_W,
+    CONF_IMPORT_COUNTERS, CONF_MAX_CHARGE_W, CONF_MAX_DISCHARGE_W, CONF_MAX_SOC,
+    CONF_MIN_MARGIN_CT, CONF_MIN_SOC, CONF_PRICE_ATTR_TODAY, CONF_PRICE_ATTR_TOMORROW,
+    CONF_PRICE_ENTITY, CONF_PRICE_SOURCE, CONF_PRICES_ARE, CONF_PURCHASE_FEE_CT,
+    CONF_PURCHASE_PRICE, CONF_PV_P90_FRACTION, CONF_SAFE_MODE, CONF_SOLAR_PEAK_TODAY,
+    CONF_SOLAR_PEAK_TOMORROW, CONF_SOLAR_TODAY_REMAINING, CONF_SOLAR_TOMORROW, CONF_TARIFF_MODE,
+    CONF_TIBBER_HOME, CONF_VAT_PCT, CONF_WARRANTY_CYCLES, CONF_WEAR_CT, DEFAULTS, DOMAIN,
+    PRICE_REFRESH_MINUTES, PRICE_RETRY_MINUTES, PRICE_SOURCE_ATTRIBUTES, PRICE_SOURCE_TIBBER,
+    PROFILE_DAYS, PROFILE_REFRESH_HOURS, PUBLISH_HOUR, STORAGE_VERSION, VALUE_MAX_AGE_MINUTES,
 )
 from .core import reasons
 from .core.economics import StoredCostTracker, wear_from_purchase
@@ -46,7 +45,7 @@ from .core.planner import plan as run_plan
 from .core.prices import parse_price_list, parse_tibber_get_prices, to_quarters
 from .core.shadow import ShadowLog
 from .core.solar import p90_from_p50, solar_noon, spread_total
-from .core.tariff import NL_DEFAULT
+from .core.tariff import nl_profile
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -95,6 +94,12 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         super().__init__(hass, _LOGGER, config_entry=entry, name=DOMAIN, update_interval=None)
         self.cfg: dict[str, Any] = {**DEFAULTS, **entry.data, **entry.options}
         self.tz = ZoneInfo(hass.config.time_zone)
+        c = self.cfg
+        self.tariff = nl_profile(
+            energy_tax=float(c[CONF_ENERGY_TAX_CT]) / 100, purchase_fee=float(c[CONF_PURCHASE_FEE_CT]) / 100,
+            vat=float(c[CONF_VAT_PCT]) / 100, export_vat=bool(c[CONF_EXPORT_VAT]),
+            export_fee=float(c[CONF_EXPORT_FEE_CT]) / 100,
+            netting_until_2027=c[CONF_TARIFF_MODE] != "nl_no_netting", tz=hass.config.time_zone)
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
         self._prices: list[tuple[datetime, float]] = []
         self._prices_fetched: datetime | None = None
@@ -211,8 +216,8 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
             self._price_error = f"price fetch failed: {err}"
             _LOGGER.warning(self._price_error)
             return
-        if self.cfg[CONF_PRICES_ARE] == "market":
-            points = [(t, NL_DEFAULT.import_price(p, t)) for t, p in points]
+        if src == PRICE_SOURCE_ATTRIBUTES and self.cfg[CONF_PRICES_ARE] == "market":
+            points = [(t, self.tariff.import_price(p, t)) for t, p in points]
         q = to_quarters(sorted(dict(points).items()))
         if q:
             self._prices = q
@@ -229,8 +234,8 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
             self._profile = None
             return
         exp_ids = self.cfg.get(CONF_EXPORT_COUNTERS) or []
-        chg, dis = self.cfg.get(CONF_CHARGE_COUNTER), self.cfg.get(CONF_DISCHARGE_COUNTER)
-        ids = set(imp_ids) | set(exp_ids) | {i for i in (chg, dis) if i}
+        chg_ids, dis_ids = self._counter_ids()
+        ids = set(imp_ids) | set(exp_ids) | set(chg_ids) | set(dis_ids)
         start = local_midnight(now, self.tz, -PROFILE_DAYS).astimezone(timezone.utc)
         end = local_midnight(now, self.tz).astimezone(timezone.utc)
         try:
@@ -255,8 +260,7 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         if len({t for t in imp}) < 24 * 2:
             self._profile = None
             return
-        hourly = net_load_hourly(imp, series(exp_ids), series([chg] if chg else []),
-                                 series([dis] if dis else []))
+        hourly = net_load_hourly(imp, series(exp_ids), series(chg_ids), series(dis_ids))
         self._profile = build_load_profile(hourly, self.tz)
 
     # ---------------------------------------------------------------- PV forecast
@@ -281,15 +285,34 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         return pv, remaining, tomorrow, p90
 
     # ---------------------------------------------------------------- battery
+    def _batteries(self) -> list[dict[str, Any]]:
+        return list(self.cfg.get(CONF_BATTERIES) or [])
+
     def _battery_spec(self, state: PlannerState) -> tuple[BatterySpec, float] | None:
+        """One virtual battery: capacities, energies and power limits of all units summed."""
         cfg = self.cfg
-        soc_pct = self._num(cfg[CONF_SOC_ENTITY])
-        if soc_pct is None:
-            state.warnings.append("battery SOC unavailable")
+        units = self._batteries()
+        if not units:
+            state.warnings.append("no battery configured")
             return None
-        cap = float(cfg[CONF_CAPACITY_KWH])
-        max_c = self._num(cfg.get(CONF_MAX_CHARGE_ENTITY), "power") or float(cfg[CONF_MAX_CHARGE_W])
-        max_d = self._num(cfg.get(CONF_MAX_DISCHARGE_ENTITY), "power") or float(cfg[CONF_MAX_DISCHARGE_W])
+        cap = soc_kwh = max_c = max_d = 0.0
+        per_unit = []
+        for b in units:
+            soc_pct = self._num(b.get("soc"))
+            ucap = self._num(b.get("capacity_entity"), "energy") or float(b.get("capacity_kwh") or 0)
+            if soc_pct is None or ucap <= 0:
+                state.warnings.append(f"{b.get('name', 'battery')}: SOC or capacity unavailable")
+                return None
+            uc = self._num(b.get("max_charge_entity"), "power")
+            ud = self._num(b.get("max_discharge_entity"), "power")
+            uc = float(b.get("max_charge_w") or DEFAULTS[CONF_MAX_CHARGE_W]) if uc is None else uc
+            ud = float(b.get("max_discharge_w") or DEFAULTS[CONF_MAX_DISCHARGE_W]) if ud is None else ud
+            cap += ucap
+            soc_kwh += soc_pct / 100 * ucap
+            max_c += uc
+            max_d += ud
+            per_unit.append({"name": b.get("name"), "soc_pct": soc_pct, "capacity_kwh": ucap,
+                             "max_charge_w": uc, "max_discharge_w": ud})
         wear = float(cfg[CONF_WEAR_CT]) / 100
         purchase, cycles = cfg.get(CONF_PURCHASE_PRICE), cfg.get(CONF_WARRANTY_CYCLES)
         eta = float(cfg[CONF_ETA_RT])
@@ -298,23 +321,39 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         spec = BatterySpec(capacity_kwh=cap, min_soc=float(cfg[CONF_MIN_SOC]) / 100,
                            max_soc=float(cfg[CONF_MAX_SOC]) / 100, max_charge_w=max_c,
                            max_discharge_w=max_d, eta_rt=eta, wear_eur_per_kwh=wear)
-        soc_kwh = min(max(soc_pct / 100 * cap, spec.e_min), spec.e_max)
-        state.battery = {"soc_pct": soc_pct, "max_charge_w": max_c, "max_discharge_w": max_d,
-                         "capacity_kwh": cap, "min_soc_pct": cfg[CONF_MIN_SOC],
-                         "power_w": self._battery_power()}
+        soc_kwh = min(max(soc_kwh, spec.e_min), spec.e_max)
+        state.battery = {"soc_pct": round(soc_kwh / cap * 100, 1), "max_charge_w": max_c,
+                         "max_discharge_w": max_d, "capacity_kwh": cap, "min_soc_pct": cfg[CONF_MIN_SOC],
+                         "power_w": self._battery_power(), "units": per_unit}
         state.wear_ct = round(wear * 100, 2)
         state.eta_rt = eta
         return spec, soc_kwh
 
     def _battery_power(self) -> float | None:
-        p = self._num(self.cfg.get(CONF_POWER_ENTITY), "power")
-        if p is None:
-            return None
-        return -p if self.cfg.get(CONF_POWER_INVERT) else p
+        total = 0.0
+        for b in self._batteries():
+            p = self._num(b.get("power"), "power")
+            if p is None:
+                return None
+            total += -p if b.get("invert") else p
+        return total
+
+    def _counter_ids(self) -> tuple[list[str], list[str]]:
+        units = self._batteries()
+        return ([b["charge_counter"] for b in units if b.get("charge_counter")],
+                [b["discharge_counter"] for b in units if b.get("discharge_counter")])
 
     def _counters(self) -> tuple[float | None, float | None]:
-        return (self._num(self.cfg.get(CONF_CHARGE_COUNTER), "energy"),
-                self._num(self.cfg.get(CONF_DISCHARGE_COUNTER), "energy"))
+        """Summed lifetime counters; None unless every unit has both."""
+        units = self._batteries()
+        chg_ids, dis_ids = self._counter_ids()
+        if not units or len(chg_ids) != len(units) or len(dis_ids) != len(units):
+            return None, None
+        c = [self._num(e, "energy") for e in chg_ids]
+        d = [self._num(e, "energy") for e in dis_ids]
+        if any(v is None for v in c + d):
+            return None, None
+        return sum(c), sum(d)
 
     # ---------------------------------------------------------------- stored cost
     def _update_tracker(self, spec: BatterySpec, soc_kwh: float, p_imp: float, p_exp: float) -> None:
@@ -368,7 +407,8 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         pv, pv_today, pv_tomorrow, pv_p90 = self._pv_forecast(now, quarters)
         state.pv_today_kwh, state.pv_tomorrow_kwh, state.pv_p90_horizon_kwh = pv_today, pv_tomorrow, round(pv_p90, 2)
         state.pv_p50_horizon_kwh = round(sum(pv.values()), 2)
-        p_exp = export_prices(prices, NL_DEFAULT, self.cfg[CONF_EXPORT_MODE])
+        mode = self.cfg[CONF_TARIFF_MODE]
+        p_exp = export_prices(prices, self.tariff, "tariff" if mode.startswith("nl_") else mode)
         fallback_kwh = float(self.cfg[CONF_FALLBACK_LOAD_W]) / 1000 * 0.25
         intervals = build_intervals(prices, p_exp, self.tz, self._profile, fallback_kwh, pv)
         state.load_source = (f"net-load profile, median of {self._profile.days} days"

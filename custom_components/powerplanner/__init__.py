@@ -9,7 +9,11 @@ from __future__ import annotations
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.storage import Store
 
+from .connectors.presets import MARSTEK_SOC, marstek_battery
+from .const import (CONF_BATTERIES, CONF_PRICE_SOURCE, CONF_PRICES_ARE, CONF_TARIFF_MODE, DOMAIN,
+                    PRICE_SOURCE_TIBBER, STORAGE_VERSION)
 from .coordinator import PowerplannerCoordinator
 
 PLATFORMS = [Platform.SENSOR]
@@ -37,3 +41,34 @@ async def async_unload_entry(hass: HomeAssistant, entry: PowerplannerConfigEntry
 
 async def _async_reload(hass: HomeAssistant, entry: PowerplannerConfigEntry) -> None:
     await hass.config_entries.async_reload(entry.entry_id)
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """v1 (single battery, export_mode) -> v2 (battery list, tariff_mode)."""
+    if entry.version > 2:
+        return False
+    if entry.version == 1:
+        d = dict(entry.data)
+        soc = d.pop("soc_entity", None)
+        m = MARSTEK_SOC.match(soc or "")
+        battery = marstek_battery(m.group(1)) if m else {
+            "name": "Battery", "soc": soc, "power": d.get("battery_power_entity"),
+            "invert": d.get("battery_power_invert", False), "capacity_kwh": d.get("capacity_kwh"),
+            "max_charge_entity": d.get("max_charge_entity"), "max_discharge_entity": d.get("max_discharge_entity"),
+            "max_charge_w": d.get("max_charge_w"), "max_discharge_w": d.get("max_discharge_w"),
+            "charge_counter": d.get("battery_charge_counter"),
+            "discharge_counter": d.get("battery_discharge_counter"),
+        }
+        for k in ("battery_power_entity", "battery_power_invert", "capacity_kwh", "max_charge_entity",
+                  "max_discharge_entity", "max_charge_w", "max_discharge_w", "battery_charge_counter",
+                  "battery_discharge_counter"):
+            d.pop(k, None)
+        d[CONF_BATTERIES] = [battery] if soc else []
+        d[CONF_TARIFF_MODE] = {"tariff": "nl_auto", "equal": "equal", "zero": "zero"}.get(
+            d.pop("export_mode", "tariff"), "nl_auto")
+        if d.get(CONF_PRICE_SOURCE) == PRICE_SOURCE_TIBBER:
+            d[CONF_PRICES_ARE] = "all_in"  # v1 allowed "market" for Tibber: prices were taxed twice
+        hass.config_entries.async_update_entry(entry, data=d, version=2)
+        # The v1 stored-cost tracker may hold double-taxed prices: start it fresh.
+        await Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}").async_remove()
+    return True

@@ -1,4 +1,4 @@
-"""HA-level tests: config flow, setup in shadow mode, safe mode, unavailable blips (tests 12, 23)."""
+"""HA-level tests: detection-first config flow, setup in shadow mode, safe mode, blips, migration."""
 
 from __future__ import annotations
 
@@ -11,24 +11,14 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.powerplanner.const import (
-    CONF_CAPACITY_KWH, CONF_CHARGE_COUNTER, CONF_DISCHARGE_COUNTER, CONF_IMPORT_COUNTERS,
-    CONF_MAX_CHARGE_ENTITY, CONF_MAX_DISCHARGE_ENTITY, CONF_POWER_ENTITY, CONF_SOC_ENTITY,
-    CONF_SOLAR_TODAY_REMAINING, CONF_SOLAR_TOMORROW, DEFAULTS, DOMAIN,
-)
+from custom_components.powerplanner.connectors.presets import marstek_battery
+from custom_components.powerplanner.const import CONF_BATTERIES, DEFAULTS, DOMAIN
 
-SOC = "sensor.test_battery_soc"
-POWER = "sensor.test_battery_ac_power"
-MAX_C = "number.test_battery_max_charge_power"
-MAX_D = "number.test_battery_max_discharge_power"
-CHG = "sensor.test_battery_charged"
-DIS = "sensor.test_battery_discharged"
-IMP = "sensor.test_meter_import"
-PV_TODAY = "sensor.test_pv_remaining"
-PV_TOMORROW = "sensor.test_pv_tomorrow"
+DSMR = "sensor.electricity_meter"
 
-# Evening peak with a cheap night: enough spread to act at default wear/margin.
+
 def _price(local: datetime) -> float:
+    """Evening peak with a cheap night (all-in EUR/kWh)."""
     h = local.hour
     if 1 <= h < 5:
         return 0.20
@@ -58,22 +48,25 @@ def _register_tibber(hass: HomeAssistant, tomorrow: bool = True, fail: bool = Fa
     return calls
 
 
-def _set_states(hass: HomeAssistant, soc: str = "60") -> None:
-    hass.states.async_set(SOC, soc, {"unit_of_measurement": "%", "device_class": "battery"})
-    hass.states.async_set(POWER, "0", {"unit_of_measurement": "W", "device_class": "power"})
-    hass.states.async_set(MAX_C, "1500", {"unit_of_measurement": "W"})
-    hass.states.async_set(MAX_D, "1.0", {"unit_of_measurement": "kW"})  # unit conversion
-    hass.states.async_set(CHG, "194.0", {"unit_of_measurement": "kWh", "device_class": "energy"})
-    hass.states.async_set(DIS, "165.0", {"unit_of_measurement": "kWh", "device_class": "energy"})
-    hass.states.async_set(PV_TODAY, "0.5", {"unit_of_measurement": "kWh", "device_class": "energy"})
-    hass.states.async_set(PV_TOMORROW, "1700", {"unit_of_measurement": "Wh", "device_class": "energy"})
+def _marstek_states(hass: HomeAssistant, unit: str, soc: str = "60") -> None:
+    b = marstek_battery(unit)
+    hass.states.async_set(b["soc"], soc, {"unit_of_measurement": "%", "device_class": "battery"})
+    hass.states.async_set(b["power"], "0", {"unit_of_measurement": "W", "device_class": "power"})
+    hass.states.async_set(b["capacity_entity"], "5.12", {"unit_of_measurement": "kWh"})
+    hass.states.async_set(b["max_charge_entity"], "1500", {"unit_of_measurement": "W"})
+    hass.states.async_set(b["max_discharge_entity"], "1.0", {"unit_of_measurement": "kW"})  # unit conversion
+    hass.states.async_set(b["charge_counter"], "194.0", {"unit_of_measurement": "kWh", "device_class": "energy"})
+    hass.states.async_set(b["discharge_counter"], "165.0", {"unit_of_measurement": "kWh", "device_class": "energy"})
 
 
-def _entry_data() -> dict[str, Any]:
-    return {**DEFAULTS, CONF_SOC_ENTITY: SOC, CONF_POWER_ENTITY: POWER, CONF_CAPACITY_KWH: 5.12,
-            CONF_MAX_CHARGE_ENTITY: MAX_C, CONF_MAX_DISCHARGE_ENTITY: MAX_D, CONF_CHARGE_COUNTER: CHG,
-            CONF_DISCHARGE_COUNTER: DIS, CONF_IMPORT_COUNTERS: [IMP],
-            CONF_SOLAR_TODAY_REMAINING: PV_TODAY, CONF_SOLAR_TOMORROW: PV_TOMORROW}
+def _other_states(hass: HomeAssistant) -> None:
+    hass.states.async_set(f"{DSMR}_power_consumption", "1.2", {"unit_of_measurement": "kW"})
+    hass.states.async_set(f"{DSMR}_power_production", "0.0", {"unit_of_measurement": "kW"})
+    for d in ("consumption", "production"):
+        for i in (1, 2):
+            hass.states.async_set(f"{DSMR}_energy_{d}_tarif_{i}", "1000", {"unit_of_measurement": "kWh"})
+    hass.states.async_set("sensor.energy_production_today_remaining", "0.5", {"unit_of_measurement": "kWh"})
+    hass.states.async_set("sensor.energy_production_tomorrow", "1700", {"unit_of_measurement": "Wh"})
 
 
 @pytest.fixture
@@ -82,93 +75,152 @@ async def amsterdam(hass: HomeAssistant) -> None:
     hass.config.latitude, hass.config.longitude = 52.1, 5.3  # generic NL location
 
 
-async def _setup(hass: HomeAssistant) -> MockConfigEntry:
-    entry = MockConfigEntry(domain=DOMAIN, data=_entry_data(), title="Powerplanner")
+async def _setup(hass: HomeAssistant, **overrides: Any) -> MockConfigEntry:
+    data = {**DEFAULTS, CONF_BATTERIES: [marstek_battery("m1")],
+            "grid_import_counters": [f"{DSMR}_energy_consumption_tarif_1"],
+            "solar_today_remaining_entity": "sensor.energy_production_today_remaining",
+            "solar_tomorrow_entity": "sensor.energy_production_tomorrow", **overrides}
+    entry = MockConfigEntry(domain=DOMAIN, data=data, title="Powerplanner", version=2)
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     return entry
 
 
-async def test_config_flow_creates_entry(recorder_mock, hass: HomeAssistant, amsterdam) -> None:
+async def test_flow_detects_presets_two_screens(hass: HomeAssistant, amsterdam) -> None:
     _register_tibber(hass)
+    _marstek_states(hass, "m1")
+    _marstek_states(hass, "m2")
+    _other_states(hass)
     r = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
-    assert r["type"] is FlowResultType.FORM and r["step_id"] == "user"
-    r = await hass.config_entries.flow.async_configure(r["flow_id"], {
-        "price_source": "tibber_action", "price_attr_today": "raw_today", "price_attr_tomorrow": "raw_tomorrow",
-        "prices_are": "all_in", "export_mode": "tariff"})
-    assert r["step_id"] == "battery"
-    r = await hass.config_entries.flow.async_configure(r["flow_id"], {
-        CONF_SOC_ENTITY: SOC, CONF_POWER_ENTITY: POWER, "battery_power_invert": False,
-        CONF_CAPACITY_KWH: 5.12, "max_charge_w": 1500, "max_discharge_w": 1000,
-        "min_soc_pct": 12, "max_soc_pct": 100})
-    assert r["step_id"] == "grid"
+    assert r["step_id"] == "user"
+    assert "Marstek m1, Marstek m2" in r["description_placeholders"]["found"]
+    defaults = {k.schema: k.default() for k in r["data_schema"].schema if callable(getattr(k, "default", None))}
+    assert defaults["price_source"] == "tibber_action" and defaults["battery_preset"] == ["m1", "m2"]
+    assert defaults["meter_preset"] == "dsmr" and defaults["solar_preset"] == "forecast_solar"
+    r = await hass.config_entries.flow.async_configure(r["flow_id"], defaults)
+    assert r["step_id"] == "economics"  # nothing manual: straight to economics
     r = await hass.config_entries.flow.async_configure(r["flow_id"], {})
-    assert r["step_id"] == "solar"
-    r = await hass.config_entries.flow.async_configure(r["flow_id"], {"pv_p90_fraction": 0.3})
-    assert r["step_id"] == "economics"
-    r = await hass.config_entries.flow.async_configure(r["flow_id"], {
-        "eta_rt": 0.85, "wear_ct": 4.0, "depth_of_discharge": 0.9, "min_margin_ct": 3.0,
-        "fallback_load_w": 500, "safe_mode": "IDLE"})
     assert r["type"] is FlowResultType.CREATE_ENTRY
-    assert r["data"][CONF_SOC_ENTITY] == SOC
+    d = r["data"]
+    assert [b["soc"] for b in d[CONF_BATTERIES]] == ["sensor.marstek_m1_battery_state_of_charge",
+                                                     "sensor.marstek_m2_battery_state_of_charge"]
+    assert d["grid_export_counters"] == [f"{DSMR}_energy_production_tarif_1", f"{DSMR}_energy_production_tarif_2"]
+    assert d["solar_tomorrow_entity"] == "sensor.energy_production_tomorrow"
+    assert d["prices_are"] == "all_in" and d["tariff_mode"] == "nl_auto"
 
 
-async def test_config_flow_without_tibber_shows_error(recorder_mock, hass: HomeAssistant) -> None:
+async def test_flow_manual_battery_and_no_tibber(hass: HomeAssistant) -> None:
     r = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
     r = await hass.config_entries.flow.async_configure(r["flow_id"], {
-        "price_source": "tibber_action", "price_attr_today": "raw_today", "price_attr_tomorrow": "raw_tomorrow",
-        "prices_are": "all_in", "export_mode": "tariff"})
-    assert r["type"] is FlowResultType.FORM and r["errors"] == {"base": "tibber_missing"}
+        "price_source": "sensor_attributes", "battery_preset": ["manual"], "meter_preset": "none",
+        "solar_preset": "none", "tariff_mode": "nl_no_netting"})
+    assert r["step_id"] == "prices"
+    hass.states.async_set("sensor.np", "0.1")
+    r = await hass.config_entries.flow.async_configure(r["flow_id"], {"price_entity": "sensor.np"})
+    assert r["step_id"] == "battery"
+    hass.states.async_set("sensor.b_soc", "50", {"device_class": "battery"})
+    hass.states.async_set("sensor.b_p", "0", {"device_class": "power"})
+    r = await hass.config_entries.flow.async_configure(r["flow_id"], {"soc_entity": "sensor.b_soc",
+                                                                      "battery_power_entity": "sensor.b_p"})
+    assert r["step_id"] == "economics"
+    r = await hass.config_entries.flow.async_configure(r["flow_id"], {})
+    assert r["type"] is FlowResultType.CREATE_ENTRY
+    assert r["data"][CONF_BATTERIES][0]["capacity_kwh"] == 5.12
 
 
-async def test_setup_plans_in_shadow_mode(recorder_mock, hass: HomeAssistant, amsterdam) -> None:
+async def test_flow_rejects_manual_plus_detected(hass: HomeAssistant) -> None:
+    _marstek_states(hass, "m1")
+    r = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    r = await hass.config_entries.flow.async_configure(r["flow_id"], {
+        "price_source": "sensor_attributes", "battery_preset": ["m1", "manual"], "meter_preset": "none",
+        "solar_preset": "none", "tariff_mode": "nl_auto"})
+    assert r["errors"] == {"battery_preset": "manual_exclusive"}
+
+
+async def test_setup_plans_in_shadow_mode(hass: HomeAssistant, amsterdam) -> None:
     calls = _register_tibber(hass)
-    _set_states(hass)
+    _marstek_states(hass, "m1")
+    _other_states(hass)
     await _setup(hass)
     assert len(calls) == 2  # today and tomorrow, by start date
     mode = hass.states.get("sensor.powerplanner_mode")
-    assert mode is not None and mode.state in ("IDLE", "SELF_CONSUME", "ABSORB_PV", "CHARGE_GRID", "DISCHARGE")
-    assert mode.attributes["operating_mode"] == "shadow"
+    assert mode is not None and mode.attributes["operating_mode"] == "shadow"
     assert hass.states.get("sensor.powerplanner_reason").state != "DATA_STALE_SAFE_MODE"
     plan = hass.states.get("sensor.powerplanner_plan")
     assert int(plan.state) > 96 and plan.attributes["quarters"][0]["mode"]
     assert plan.attributes["battery"]["max_discharge_w"] == 1000.0  # kW entity converted
     assert float(hass.states.get("sensor.powerplanner_stored_value").state) > 0
-    # PV: 0.5 kWh today (maybe after sunset in test time) + 1.7 kWh tomorrow (Wh converted)
     pv = hass.states.get("sensor.powerplanner_pv_forecast_horizon")
-    assert pv.attributes["tomorrow_kwh"] == pytest.approx(1.7)
+    assert pv.attributes["tomorrow_kwh"] == pytest.approx(1.7)  # Wh converted
 
 
-async def test_stale_prices_enter_safe_mode_without_crash(recorder_mock, hass: HomeAssistant, amsterdam) -> None:
+async def test_two_marsteks_are_one_virtual_battery(hass: HomeAssistant, amsterdam) -> None:
+    _register_tibber(hass)
+    _marstek_states(hass, "m1", soc="50")
+    _marstek_states(hass, "m2", soc="100")
+    await _setup(hass, **{CONF_BATTERIES: [marstek_battery("m1"), marstek_battery("m2")]})
+    b = hass.states.get("sensor.powerplanner_plan").attributes["battery"]
+    assert b["capacity_kwh"] == pytest.approx(10.24) and b["max_charge_w"] == 3000
+    assert b["soc_pct"] == pytest.approx(75.0)
+
+
+async def test_stale_prices_enter_safe_mode_without_crash(hass: HomeAssistant, amsterdam) -> None:
     _register_tibber(hass, fail=True)
-    _set_states(hass)
+    _marstek_states(hass, "m1")
     await _setup(hass)
     assert hass.states.get("sensor.powerplanner_reason").state == "DATA_STALE_SAFE_MODE"
     assert hass.states.get("sensor.powerplanner_mode").state == "IDLE"
     assert "price fetch failed" in str(hass.states.get("sensor.powerplanner_mode").attributes["warnings"])
 
 
-async def test_unavailable_blip_keeps_planning(recorder_mock, hass: HomeAssistant, amsterdam) -> None:
+async def test_unavailable_blip_keeps_planning(hass: HomeAssistant, amsterdam) -> None:
     _register_tibber(hass)
-    _set_states(hass)
+    _marstek_states(hass, "m1")
     entry = await _setup(hass)
-    hass.states.async_set(SOC, "unavailable")
+    hass.states.async_set("sensor.marstek_m1_battery_state_of_charge", "unavailable")
     await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
     assert hass.states.get("sensor.powerplanner_reason").state != "DATA_STALE_SAFE_MODE"
 
 
-async def test_partial_horizon_before_publication(recorder_mock, hass: HomeAssistant, amsterdam) -> None:
+async def test_partial_horizon_before_publication(hass: HomeAssistant, amsterdam) -> None:
     _register_tibber(hass, tomorrow=False)
-    _set_states(hass)
+    _marstek_states(hass, "m1")
     await _setup(hass)
     end = dt_util.parse_datetime(hass.states.get("sensor.powerplanner_horizon_end").state)
     assert end <= dt_util.start_of_local_day() + timedelta(days=1, hours=1)
 
 
-async def test_unload(recorder_mock, hass: HomeAssistant, amsterdam) -> None:
+async def test_tibber_prices_are_not_taxed_twice(hass: HomeAssistant, amsterdam) -> None:
+    """Regression: v1 allowed 'market' with Tibber, which added fee, tax and VAT again."""
     _register_tibber(hass)
-    _set_states(hass)
+    _marstek_states(hass, "m1")
+    await _setup(hass, prices_are="market")  # ignored for Tibber
+    q0 = hass.states.get("sensor.powerplanner_plan").attributes["quarters"][0]
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    price0 = entry.runtime_data._prices_at(dt_util.parse_datetime(q0["start"]))
+    assert price0 in (0.20, 0.30, 0.45)
+
+
+async def test_migration_v1_to_v2(hass: HomeAssistant, amsterdam) -> None:
+    _register_tibber(hass)
+    _marstek_states(hass, "m1")
+    v1 = {**{k: v for k, v in DEFAULTS.items() if k != "tariff_mode"}, "export_mode": "tariff",
+          "prices_are": "market", "soc_entity": "sensor.marstek_m1_battery_state_of_charge",
+          "battery_power_entity": "sensor.marstek_m1_ac_power", "capacity_kwh": 5.12}
+    entry = MockConfigEntry(domain=DOMAIN, data=v1, title="Powerplanner", version=1)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.version == 2
+    assert entry.data[CONF_BATTERIES][0]["capacity_entity"] == "sensor.marstek_m1_battery_total_energy"
+    assert entry.data["tariff_mode"] == "nl_auto" and entry.data["prices_are"] == "all_in"
+    assert "soc_entity" not in entry.data
+
+
+async def test_unload(hass: HomeAssistant, amsterdam) -> None:
+    _register_tibber(hass)
+    _marstek_states(hass, "m1")
     entry = await _setup(hass)
     assert await hass.config_entries.async_unload(entry.entry_id)

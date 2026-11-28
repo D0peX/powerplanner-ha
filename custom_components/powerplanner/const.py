@@ -14,7 +14,22 @@ CONF_PRICE_ENTITY = "price_entity"
 CONF_PRICE_ATTR_TODAY = "price_attr_today"
 CONF_PRICE_ATTR_TOMORROW = "price_attr_tomorrow"
 CONF_PRICES_ARE = "prices_are"          # "all_in" | "market"
-CONF_EXPORT_MODE = "export_mode"        # "tariff" | "equal" | "zero"
+CONF_EXPORT_MODE = "export_mode"        # v1 only (migrated to CONF_TARIFF_MODE)
+
+# Tariff (v2)
+CONF_TARIFF_MODE = "tariff_mode"        # nl_auto | nl_no_netting | equal | zero
+TARIFF_MODES = ["nl_auto", "nl_no_netting", "equal", "zero"]
+CONF_ENERGY_TAX_CT = "energy_tax_ct"    # excl. VAT
+CONF_PURCHASE_FEE_CT = "purchase_fee_ct"
+CONF_VAT_PCT = "vat_pct"
+CONF_EXPORT_VAT = "export_vat"
+CONF_EXPORT_FEE_CT = "export_fee_ct"
+
+# Presets chosen in the first step (v2)
+CONF_BATTERIES = "batteries"            # list of battery dicts (see connectors/presets.py)
+CONF_BATTERY_PRESET = "battery_preset"  # list: marstek units and/or "manual"
+CONF_METER_PRESET = "meter_preset"      # dsmr | manual | none
+CONF_SOLAR_PRESET = "solar_preset"      # forecast_solar | manual | none
 
 # Battery connector (entities)
 CONF_SOC_ENTITY = "soc_entity"
@@ -58,7 +73,12 @@ DEFAULTS = {
     CONF_PRICE_ATTR_TODAY: "raw_today",
     CONF_PRICE_ATTR_TOMORROW: "raw_tomorrow",
     CONF_PRICES_ARE: "all_in",
-    CONF_EXPORT_MODE: "tariff",
+    CONF_TARIFF_MODE: "nl_auto",
+    CONF_ENERGY_TAX_CT: 9.16,
+    CONF_PURCHASE_FEE_CT: 2.05,
+    CONF_VAT_PCT: 21.0,
+    CONF_EXPORT_VAT: True,
+    CONF_EXPORT_FEE_CT: 0.0,
     CONF_POWER_INVERT: False,
     CONF_CAPACITY_KWH: 5.12,
     CONF_MAX_CHARGE_W: 1500.0,
@@ -79,7 +99,7 @@ ENTITY_KEYS = {
     CONF_PRICE_ENTITY, CONF_SOC_ENTITY, CONF_POWER_ENTITY, CONF_MAX_CHARGE_ENTITY,
     CONF_MAX_DISCHARGE_ENTITY, CONF_CHARGE_COUNTER, CONF_DISCHARGE_COUNTER, CONF_IMPORT_POWER,
     CONF_EXPORT_POWER, CONF_IMPORT_COUNTERS, CONF_EXPORT_COUNTERS, CONF_SOLAR_TODAY_REMAINING,
-    CONF_SOLAR_TOMORROW, CONF_SOLAR_PEAK_TODAY, CONF_SOLAR_PEAK_TOMORROW, CONF_TIBBER_HOME,
+    CONF_SOLAR_TOMORROW, CONF_SOLAR_PEAK_TODAY, CONF_SOLAR_PEAK_TOMORROW, CONF_TIBBER_HOME, CONF_BATTERIES,
 }
 
 # Publication of tomorrow's day-ahead prices (local time, CLAUDE.md section 4).

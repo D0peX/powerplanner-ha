@@ -1,6 +1,6 @@
 [project]
 name = "powerplanner-ha"
-version = "0.1.0"
+version = "0.2.0"
 description = "Connector-agnostic Home Assistant battery planner with explainable decisions"
 requires-python = ">=3.9"
 license = { text = "MIT" }
