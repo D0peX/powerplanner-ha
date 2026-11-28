@@ -1,0 +1,276 @@
+"""Replay a quarter CSV (CLAUDE.md section 8b) through the planner.
+
+Compares three cases over the same quarters:
+  - no battery: household net load straight from the grid
+  - recorded: what the installed battery/EMS actually did (from the CSV)
+  - powerplanner: rolling re-plan every quarter with only the prices that were published at
+    that moment (tomorrow until 24:00 becomes known at --publish-hour, default 15:00 local)
+
+MVP limitation: load and PV are known perfectly (oracle), so the powerplanner result is an
+upper bound for the price logic, not a forecast-quality result.
+
+Usage:
+  python -m tools.backtest QUARTERS.csv [--wear 0.056] [--eta 0.83] [--start-soc 0.5] ...
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import math
+import sys
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import List, Optional, Sequence
+from zoneinfo import ZoneInfo
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "custom_components" / "powerplanner"))
+
+from core.economics import StoredCostTracker  # noqa: E402
+from core.models import QUARTER, BatterySpec, Interval, PlannerConfig  # noqa: E402
+from core.planner import plan  # noqa: E402
+from core.tariff import NL_2026, NL_2027, TariffPeriod, TariffProfile  # noqa: E402
+
+TZ = ZoneInfo("Europe/Amsterdam")
+
+
+@dataclass
+class Row:
+    ts: datetime
+    p_imp: float
+    p_exp: float
+    imp: float
+    exp: float
+    pv: Optional[float]
+    ch: float
+    dis: float
+    soc_pct: Optional[float] = None
+
+    @property
+    def net_load(self) -> float:
+        """Household load minus PV (kWh): P1 + P_batt, i.e. what the grid sees without battery."""
+        return self.imp - self.exp + self.dis - self.ch
+
+
+def read_rows(path: str, export_price: Optional[float], scenario: str = "asis",
+              export_vat: bool = True, export_fee: float = 0.0) -> List[Row]:
+    """Read quarter rows. scenario:
+    asis    p_exp from the CSV, else = p_imp (saldering, 2026)
+    nl2027  recover the market price from the all-in 2026 import price (NL_2026 components),
+            keep p_imp, set p_exp = market export price under NL_2027 (no netting)
+    """
+    src = TariffProfile([NL_2026])
+    dst = TariffProfile([TariffPeriod(NL_2026.valid_from, NL_2027.energy_tax, NL_2027.purchase_fee,
+                                      NL_2027.vat, False, export_fee, export_vat)])
+    rows = []
+    with open(path, newline="") as f:
+        for r in csv.DictReader(f):
+            if r["p_imp_eur_kwh"] in ("", "None"):
+                continue
+            p_imp = float(r["p_imp_eur_kwh"])
+            ts = datetime.fromisoformat(r["ts"])
+            if scenario == "nl2027":
+                m = src.market_from_import(p_imp, ts)
+                p_imp, p_exp = dst.import_price(m, ts), dst.export_price(m, ts)
+            elif export_price is not None:
+                p_exp = export_price
+            elif r.get("p_exp_eur_kwh"):
+                p_exp = float(r["p_exp_eur_kwh"])
+            else:
+                p_exp = p_imp  # saldering (until end 2026)
+            rows.append(Row(ts, p_imp, p_exp,
+                            float(r["grid_import_kwh"]), float(r["grid_export_kwh"]),
+                            float(r["pv_kwh"]) if r.get("pv_kwh") else None,
+                            float(r["batt_charge_kwh"]), float(r["batt_discharge_kwh"]),
+                            float(r["soc_pct"]) if r.get("soc_pct") not in (None, "", "None") else None))
+    return rows
+
+
+def known_until(now: datetime, publish_hour: int) -> datetime:
+    """End of the last published price day at time `now` (day-ahead publication)."""
+    local = now.astimezone(TZ)
+    days = 2 if local.hour >= publish_hour else 1
+    d = local.date() + timedelta(days=days)  # date arithmetic keeps DST days correct
+    end_local = datetime(d.year, d.month, d.day, tzinfo=TZ)
+    return end_local.astimezone(now.tzinfo)
+
+
+def interval(r: Row) -> Interval:
+    n = r.net_load
+    return Interval(r.ts, r.p_imp, r.p_exp, load_kwh=max(n, 0.0), pv_kwh=max(-n, 0.0))
+
+
+def grid_cost(p_imp: float, p_exp: float, grid: float) -> float:
+    return p_imp * max(grid, 0.0) - p_exp * max(-grid, 0.0)
+
+
+def implied_eta_rt(ch: float, dis: float, dsoc_dc: float) -> Optional[float]:
+    """Solve ch*e - dis/e = dsoc for e = eta_c = eta_d; return e^2 (round trip)."""
+    if ch <= 0:
+        return None
+    e = (dsoc_dc + math.sqrt(dsoc_dc ** 2 + 4 * ch * dis)) / (2 * ch)
+    return e * e
+
+
+def run(rows: List[Row], bat: BatterySpec, cfg: PlannerConfig, start_soc: Optional[float],
+        publish_hour: int, out_csv: Optional[str] = None, replan_every: int = 1) -> dict:
+    if start_soc is None and rows[0].soc_pct is not None:
+        soc = bat.capacity_kwh * rows[0].soc_pct / 100.0  # same start as the real battery
+    else:
+        soc = bat.e_min + (0.5 if start_soc is None else start_soc) * bat.usable_kwh
+    soc = min(max(soc, bat.e_min), bat.e_max)
+    soc0 = soc
+    group = "day" if (rows[-1].ts - rows[0].ts).days <= 62 else "month"
+    daily: dict = defaultdict(lambda: [0.0, 0.0, 0.0])  # baseline, recorded, powerplanner (incl. wear)
+    tracker = StoredCostTracker.with_initial(bat.eta_rt, soc - bat.e_min, sum(r.p_imp for r in rows) / len(rows))
+    sim_cost = sim_wear = sim_dis = sim_ch = 0.0
+    log = []
+    p = None
+    pos = 0
+    for i, r in enumerate(rows):
+        contiguous = i > 0 and r.ts - rows[i - 1].ts == QUARTER
+        if p is None or pos >= min(replan_every, len(p.quarters)) or not contiguous:
+            until = known_until(r.ts, publish_hour)
+            horizon = []
+            for j in range(i, len(rows)):  # contiguous quarters only (price gaps split horizons)
+                if rows[j].ts >= until or (j > i and rows[j].ts - rows[j - 1].ts != QUARTER):
+                    break
+                horizon.append(interval(rows[j]))
+            p, pos = plan(horizon, bat, soc, cfg), 0
+        q = p.quarters[pos]
+        pos += 1
+        ac_out = max(q.power_w, 0.0) / 4000.0
+        ac_in = max(-q.power_w, 0.0) / 4000.0
+        sim_cost += grid_cost(r.p_imp, r.p_exp, q.grid_kwh)
+        sim_wear += bat.wear_eur_per_kwh * ac_out
+        d = daily[r.ts.astimezone(TZ).date() if group == "day" else r.ts.astimezone(TZ).strftime("%Y-%m")]
+        d[0] += grid_cost(r.p_imp, r.p_exp, r.net_load)
+        d[1] += r.p_imp * r.imp - r.p_exp * r.exp + bat.wear_eur_per_kwh * r.dis
+        d[2] += grid_cost(r.p_imp, r.p_exp, q.grid_kwh) + bat.wear_eur_per_kwh * ac_out
+        sim_dis += ac_out
+        sim_ch += ac_in
+        pv_part = min(ac_in, max(-r.net_load, 0.0))
+        tracker.charge(pv_part, r.p_exp)
+        tracker.charge(ac_in - pv_part, r.p_imp)
+        tracker.discharge(ac_out)
+        soc = q.soc_end_kwh
+        log.append({"ts": r.ts.isoformat(), "p_imp": r.p_imp, "net_load_kwh": round(r.net_load, 4),
+                    "mode": q.mode.value, "power_w": round(q.power_w), "soc_kwh": round(soc, 3),
+                    "reason": q.reason, "stored_value_ct": round(q.stored_value_eur_per_kwh * 100, 2),
+                    "stored_cost_ct": round(tracker.eur_per_deliverable_kwh * 100, 2),
+                    "horizon_q": len(p.quarters), "explanation": q.explanation})
+    if out_csv:
+        with open(out_csv, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(log[0]))
+            w.writeheader()
+            w.writerows(log)
+
+    base = sum(grid_cost(r.p_imp, r.p_exp, r.net_load) for r in rows)
+    rec_cost = sum(r.p_imp * r.imp - r.p_exp * r.exp for r in rows)
+    rec_dis = sum(r.dis for r in rows)
+    rec_ch = sum(r.ch for r in rows)
+    both = sum(1 for r in rows if r.ch > 0.01 and r.dis > 0.01)
+    mean_p = sum(r.p_imp for r in rows) / len(rows)
+    sim_dsoc = soc - soc0
+    soc_known = rows[0].soc_pct is not None and rows[-1].soc_pct is not None
+    if soc_known:
+        rec_dsoc = (rows[-1].soc_pct - rows[0].soc_pct) / 100.0 * bat.capacity_kwh
+    else:
+        rec_dsoc = rec_ch * bat.eta_c - rec_dis / bat.eta_d  # implied, assumes eta_rt
+    return dict(
+        quarters=len(rows), start=rows[0].ts, end=rows[-1].ts, mean_price=mean_p,
+        baseline=base,
+        rec_cost=rec_cost, rec_wear=bat.wear_eur_per_kwh * rec_dis, rec_ch=rec_ch, rec_dis=rec_dis,
+        rec_both=both, rec_dsoc=rec_dsoc,
+        rec_avg_ch=(sum(r.ch * r.p_imp for r in rows) / rec_ch) if rec_ch else 0,
+        rec_avg_dis=(sum(r.dis * r.p_imp for r in rows) / rec_dis) if rec_dis else 0,
+        sim_cost=sim_cost, sim_wear=sim_wear, sim_ch=sim_ch, sim_dis=sim_dis, sim_dsoc=sim_dsoc,
+        stored_cost=tracker.eur_per_deliverable_kwh, soc_known=soc_known, start_soc_kwh=soc0,
+        implied_eta=implied_eta_rt(rec_ch, rec_dis, rec_dsoc) if soc_known else None,
+        daily=dict(daily), group=group,
+    )
+
+
+def report(res: dict, bat: BatterySpec, cfg: PlannerConfig) -> str:
+    val = res["mean_price"] * bat.eta_d  # neutral value of 1 DC kWh left in the battery
+
+    def block(name, cost, wear, dsoc, ch, dis, extra=""):
+        gain = res["baseline"] - cost - wear
+        adj = gain + dsoc * val
+        return (f"{name:<14} grid EUR {cost:7.2f}  wear EUR {wear:5.2f}  gain vs no battery EUR {gain:6.2f}"
+                f"  (SOC change {dsoc:+.2f} kWh -> adjusted EUR {adj:6.2f})\n"
+                f"{'':<14} charged {ch:5.2f} kWh, discharged {dis:5.2f} kWh, "
+                f"~{dis / (bat.usable_kwh * bat.eta_d):.1f} cycles{extra}")
+
+    days = (res["end"] - res["start"]).total_seconds() / 86400 + 0.25 / 24
+    lines = [
+        f"Backtest {res['start']:%Y-%m-%d %H:%M} .. {res['end']:%Y-%m-%d %H:%M} UTC, "
+        f"{res['quarters']} quarters ({days:.1f} days), mean import price {res['mean_price'] * 100:.1f} ct",
+        f"Params: eta_rt {bat.eta_rt}, wear {bat.wear_eur_per_kwh * 100:.1f} ct/kWh, "
+        f"min_margin {cfg.min_margin_eur_per_kwh * 100:.1f} ct, "
+        f"limits {bat.max_charge_w:.0f}/{bat.max_discharge_w:.0f} W, usable {bat.usable_kwh:.2f} kWh",
+        "",
+        f"{'no battery':<14} grid EUR {res['baseline']:7.2f}",
+        block("recorded", res["rec_cost"], res["rec_wear"], res["rec_dsoc"], res["rec_ch"], res["rec_dis"],
+              f"; avg charge {res['rec_avg_ch'] * 100:.1f} ct, avg discharge {res['rec_avg_dis'] * 100:.1f} ct, "
+              f"{res['rec_both']} quarters with charge+discharge"),
+        block("powerplanner", res["sim_cost"], res["sim_wear"], res["sim_dsoc"], res["sim_ch"], res["sim_dis"],
+              f"; stored_cost at end {res['stored_cost'] * 100:.1f} ct/kWh"),
+    ]
+    if res["implied_eta"]:
+        lines.append(f"{'':<14} implied round-trip efficiency from energy and SOC: {res['implied_eta']:.3f} "
+                     f"(set {bat.eta_rt}; SOC is 1 % = {bat.capacity_kwh / 100:.2f} kWh resolution)")
+    lines += ["", f"Per {res['group']} (local), gain vs no battery incl. wear, not SOC-adjusted:",
+              f"  {'date':<10} {'baseline':>9} {'recorded':>9} {'powerplanner':>13}"]
+    for day, (b, r, s) in sorted(res["daily"].items()):
+        lines.append(f"  {day} {b:9.2f} {b - r:9.2f} {b - s:13.2f}")
+    soc_note = ("Recorded SOC change from SOC data; powerplanner starts at the recorded SOC."
+                if res["soc_known"] else
+                f"Recorded SOC change implied at eta_rt {bat.eta_rt} (no SOC in data).")
+    lines += [
+        "",
+        "Caveats: powerplanner uses perfect net-load foresight (MVP oracle). " + soc_note,
+        "Adjusted = gain + SOC change valued at mean price x eta_d. Import/export within a quarter are",
+        "netted for no-battery and powerplanner, not for recorded (real registers). Hourly-statistics",
+        "periods net battery charge/discharge within each hour.",
+    ]
+    return "\n".join(lines)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("input")
+    ap.add_argument("--capacity", type=float, default=5.12)
+    ap.add_argument("--min-soc", type=float, default=0.12)
+    ap.add_argument("--max-soc", type=float, default=1.0)
+    ap.add_argument("--max-charge-w", type=float, default=1500)
+    ap.add_argument("--max-discharge-w", type=float, default=1000)
+    ap.add_argument("--eta", type=float, default=0.83, help="round-trip efficiency")
+    ap.add_argument("--wear", type=float, default=0.0397,
+                    help="EUR per AC kWh discharged (default: reference battery, EUR 1000 / "
+                         "(6000 cycles x 5.12 kWh x 0.9 DoD x eta_d))")
+    ap.add_argument("--min-margin", type=float, default=0.03)
+    ap.add_argument("--start-soc", type=float,
+                    help="fraction of usable energy at start (default: recorded SOC, else 0.5)")
+    ap.add_argument("--export-price", type=float, help="fixed export price EUR/kWh (default: = import)")
+    ap.add_argument("--publish-hour", type=int, default=15,
+                    help="local hour from which tomorrow (until 24:00) is known; EPEX: 15")
+    ap.add_argument("--out", help="per-quarter decision log CSV")
+    ap.add_argument("--scenario", choices=["asis", "nl2027"], default="asis",
+                    help="asis: prices as in CSV (2026 saldering); nl2027: same market prices, no netting")
+    ap.add_argument("--no-export-vat", action="store_true", help="nl2027: export credit without VAT")
+    ap.add_argument("--export-fee", type=float, default=0.0, help="nl2027: feed-in cost EUR/kWh excl. VAT")
+    ap.add_argument("--replan-every", type=int, default=1, help="re-plan every N quarters (4 for hourly data)")
+    a = ap.parse_args(argv)
+    bat = BatterySpec(a.capacity, a.min_soc, a.max_soc, a.max_charge_w, a.max_discharge_w, a.eta, a.wear)
+    cfg = PlannerConfig(min_margin_eur_per_kwh=a.min_margin)
+    rows = read_rows(a.input, a.export_price, a.scenario, not a.no_export_vat, a.export_fee)
+    print(f"Scenario: {a.scenario}" + (f" (export VAT {'off' if a.no_export_vat else 'on'}, "
+                                        f"fee {a.export_fee * 100:.1f} ct)" if a.scenario == "nl2027" else ""))
+    print(report(run(rows, bat, cfg, a.start_soc, a.publish_hour, a.out, a.replan_every), bat, cfg))
+
+
+if __name__ == "__main__":
+    main()
