@@ -214,6 +214,9 @@
       "stored_cost": {
         "name": "Stored cost"
       },
+      "standby_loss": {
+        "name": "Standby loss"
+      },
       "terminal_value": {
         "name": "Terminal value"
       },

@@ -100,12 +100,21 @@ def plan(
 
     actions = [_actions(iv, step, bat, mm) for iv in intervals]
 
+    # Standby drain per quarter (DC kWh). Above the floor it costs stored energy: the cost-to-go
+    # is read a fraction of a step lower (linear interpolation; the drain is far below one SOC
+    # step). At the floor the device recharges from the grid: import price / eta_c.
+    drain = bat.standby_w / 1000.0 * QUARTER_H
+    frac = drain / step if step > 0 else 0.0
+    floor_cost = [iv.p_imp * drain / bat.eta_c for iv in intervals]
+
     # Backward induction. C[t][k] = minimal (hurdled) cost from quarter t in state k.
     C: List[List[float]] = [[0.0] * (K + 1) for _ in range(T + 1)]
     C[T] = [-tv_dc * k * step for k in range(K + 1)]
     policy: List[List[int]] = [[0] * (K + 1) for _ in range(T)]
     for t in range(T - 1, -1, -1):
         acts, nxt, cur, pol = actions[t], C[t + 1], C[t], policy[t]
+        if drain > 0:
+            nxt = [nxt[0] + floor_cost[t]] + [nxt[j] + frac * (nxt[j - 1] - nxt[j]) for j in range(1, K + 1)]
         for k in range(K + 1):
             best, best_dk = math.inf, 0
             for a in acts:
@@ -218,7 +227,7 @@ def plan(
 
         base_grid = iv.net_kwh
         baseline += iv.p_imp * max(base_grid, 0.0) - iv.p_exp * max(-base_grid, 0.0)
-        total += st.cost
+        total += st.cost + (floor_cost[t] if k_end == 0 else 0.0)
         power_w = (st.ac_out - st.ac_in) / QUARTER_H * 1000.0
         quarters.append(QuarterPlan(
             start=iv.start,

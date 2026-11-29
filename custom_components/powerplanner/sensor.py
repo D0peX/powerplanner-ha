@@ -113,6 +113,11 @@ SENSORS: tuple[PPSensorDescription, ...] = (
             else round(s.eta_measured_uncorrected * 100, 1),
             "wear_ct_per_kwh": s.wear_ct, "min_margin_ct_per_kwh": s.min_margin_ct}),
     PPSensorDescription(
+        key="standby_loss", translation_key="standby_loss", entity_category=EntityCategory.DIAGNOSTIC,
+        device_class=SensorDeviceClass.POWER, native_unit_of_measurement=UnitOfPower.WATT,
+        suggested_display_precision=1, value_fn=lambda s: s.standby_w,
+        attrs_fn=lambda s: dict(s.standby_info)),
+    PPSensorDescription(
         key="horizon_end", translation_key="horizon_end", entity_category=EntityCategory.DIAGNOSTIC, device_class=SensorDeviceClass.TIMESTAMP,
         value_fn=lambda s: s.horizon_end,
         attrs_fn=lambda s: {"prices_until": s.prices_until.isoformat() if s.prices_until else None,

@@ -214,6 +214,9 @@
       "stored_cost": {
         "name": "Kostprijs opgeslagen energie"
       },
+      "standby_loss": {
+        "name": "Stilstandverlies"
+      },
       "terminal_value": {
         "name": "Eindwaarde"
       },

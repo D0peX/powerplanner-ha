@@ -179,9 +179,11 @@ class Forecaster:
 def run(rows: List[Row], bat: BatterySpec, cfg: PlannerConfig, start_soc: Optional[float],
         publish_hour: int, out_csv: Optional[str] = None, replan_every: int = 1,
         load: str = "oracle", execution: str = "fixed", tol: float = 0.01,
-        temp: Optional[dict] = None) -> dict:
+        temp: Optional[dict] = None, standby_w: float = 0.0) -> dict:
     """load: oracle (perfect net-load foresight) | forecast (7-day median per hour, like live).
-    execution: fixed (plan power as setpoint) | follow (windows + budget, follow the real load)."""
+    execution: fixed (plan power as setpoint) | follow (windows + budget, follow the real load).
+    standby_w: physical self-consumption of the simulated battery (from the SOC above the floor,
+    from the grid at the floor). Whether the planner knows it is bat.standby_w."""
     if start_soc is None and rows[0].soc_pct is not None:
         soc = bat.capacity_kwh * rows[0].soc_pct / 100.0  # same start as the real battery
     else:
@@ -195,6 +197,7 @@ def run(rows: List[Row], bat: BatterySpec, cfg: PlannerConfig, start_soc: Option
     sim_cost = sim_wear = sim_dis = sim_ch = 0.0
     batt_to_grid = grid_to_batt_unplanned = 0.0
     exp_total = exp_in_dis_win = exp_in_dis_win_val = 0.0  # surplus exported, and inside a discharge window
+    standby_kwh = standby_grid_kwh = 0.0
     switches = 0
     prev_dir = 0
     log = []
@@ -253,6 +256,15 @@ def run(rows: List[Row], bat: BatterySpec, cfg: PlannerConfig, start_soc: Option
         tracker.charge(ac_in - pv_part, r.p_imp)
         tracker.discharge(ac_out)
         soc = min(max(soc + ac_in * bat.eta_c - ac_out / bat.eta_d, bat.e_min), bat.e_max)
+        if standby_w > 0:
+            drain = standby_w / 1000 * 0.25
+            from_batt = min(drain, max(soc - bat.e_min, 0.0))
+            soc -= from_batt
+            extra = (drain - from_batt) / bat.eta_c  # floor: the device recharges from the grid
+            standby_kwh += drain
+            standby_grid_kwh += extra
+            sim_cost += r.p_imp * extra
+            d_[2] += r.p_imp * extra
         log.append({"ts": r.ts.isoformat(), "p_imp": r.p_imp, "net_load_kwh": round(r.net_load, 4),
                     "mode": mode, "power_w": round((ac_out - ac_in) * 4000), "plan_w": round(q.power_w),
                     "soc_kwh": round(soc, 3),
@@ -287,6 +299,7 @@ def run(rows: List[Row], bat: BatterySpec, cfg: PlannerConfig, start_soc: Option
         sim_cost=sim_cost, sim_wear=sim_wear, sim_ch=sim_ch, sim_dis=sim_dis, sim_dsoc=sim_dsoc,
         stored_cost=tracker.eur_per_deliverable_kwh, batt_to_grid=batt_to_grid,
         exp_total=exp_total, exp_in_dis_win=exp_in_dis_win, exp_in_dis_win_val=exp_in_dis_win_val,
+        standby_w=standby_w, standby_kwh=standby_kwh, standby_grid_kwh=standby_grid_kwh,
         grid_to_batt_unplanned=grid_to_batt_unplanned, switches=switches, load=load, execution=execution, tol=tol, soc_known=soc_known, start_soc_kwh=soc0,
         implied_eta=implied_eta_rt(rec_ch, rec_dis, rec_dsoc) if soc_known else None,
         daily=dict(daily), group=group,
@@ -323,7 +336,10 @@ def report(res: dict, bat: BatterySpec, cfg: PlannerConfig) -> str:
               + f": battery->grid {res['batt_to_grid']:.2f} kWh, grid->battery in PV mode "
               f"{res['grid_to_batt_unplanned']:.2f} kWh, {res['switches']} switches\n"
               f"{'':<14} grid export {res['exp_total']:.1f} kWh, of which absorbable inside a discharge "
-              f"window {res['exp_in_dis_win']:.2f} kWh (worth up to EUR {res['exp_in_dis_win_val']:.2f})"),
+              f"window {res['exp_in_dis_win']:.2f} kWh (worth up to EUR {res['exp_in_dis_win_val']:.2f})"
+              + (f"\n{'':<14} standby {res['standby_w']:.1f} W (planner {'knows' if bat.standby_w else 'ignores'}"
+                 f" it): {res['standby_kwh']:.1f} kWh, of which {res['standby_grid_kwh']:.1f} kWh from the grid "
+                 f"at the floor" if res['standby_w'] else "")),
     ]
     if res["implied_eta"]:
         lines.append(f"{'':<14} implied round-trip efficiency from energy and SOC: {res['implied_eta']:.3f} "
@@ -391,16 +407,21 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     ap.add_argument("--execution", choices=["fixed", "follow"], default="fixed",
                     help="fixed: plan power as setpoint; follow: windows + budget, follow the real load")
     ap.add_argument("--tol", type=float, default=0.01, help="window price tolerance EUR/kWh (follow)")
+    ap.add_argument("--standby-w", type=float, default=0.0,
+                    help="simulated battery self-consumption W (reference install: ~7.2)")
+    ap.add_argument("--plan-standby", action="store_true", help="planner knows --standby-w")
     ap.add_argument("--temp", help="CSV with hourly outdoor temperature (start_utc_ms or ts, mean): "
                     "degree-day correction of the load forecast")
     a = ap.parse_args(argv)
-    bat = BatterySpec(a.capacity, a.min_soc, a.max_soc, a.max_charge_w, a.max_discharge_w, a.eta, a.wear)
+    bat = BatterySpec(a.capacity, a.min_soc, a.max_soc, a.max_charge_w, a.max_discharge_w, a.eta, a.wear,
+                      standby_w=a.standby_w if a.plan_standby else 0.0)
     cfg = PlannerConfig(min_margin_eur_per_kwh=a.min_margin)
     rows = read_rows(a.input, a.export_price, a.scenario, not a.no_export_vat, a.export_fee)
     print(f"Scenario: {a.scenario}" + (f" (export VAT {'off' if a.no_export_vat else 'on'}, "
                                         f"fee {a.export_fee * 100:.1f} ct)" if a.scenario == "nl2027" else ""))
     print(report(run(rows, bat, cfg, a.start_soc, a.publish_hour, a.out, a.replan_every,
-                     a.load, a.execution, a.tol, read_temp(a.temp) if a.temp else None), bat, cfg))
+                     a.load, a.execution, a.tol, read_temp(a.temp) if a.temp else None,
+                     a.standby_w), bat, cfg))
 
 
 if __name__ == "__main__":

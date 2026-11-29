@@ -353,3 +353,39 @@ async def test_config_entities_are_separate_from_sensors(hass, amsterdam) -> Non
         "entity_id": "number.powerplanner_min_margin_ct", "value": 5}, blocking=True)
     await hass.async_block_till_done()
     assert float(hass.states.get("number.powerplanner_min_margin_ct").state) == 5
+
+
+async def test_standby_loss_measured_from_idle_soc_drift(hass: HomeAssistant, amsterdam, monkeypatch) -> None:
+    """A day of idle SOC drift (41.5 -> 38.1 % in 24 h) gives ~7 W, published and planned with."""
+    from homeassistant.core import State
+
+    from custom_components.powerplanner.coordinator import PowerplannerCoordinator
+
+    b = marstek_battery("m1")
+    now = dt_util.utcnow()
+    t0 = now - timedelta(hours=24.3)
+
+    def fake_history(self, start, end, entity_ids):
+        soc = [State(b["soc"], f"{41.5 - i / 10:.1f}", last_changed=t0 + timedelta(hours=24.3 * i / 34))
+               for i in range(35)]
+        return {b["soc"]: soc, b["power"]: [State(b["power"], "0", last_changed=t0)]}
+
+    monkeypatch.setattr(PowerplannerCoordinator, "_history", fake_history)
+    _register_tibber(hass)
+    _marstek_states(hass, "m1", soc="38.1")
+    _other_states(hass)
+    await _setup(hass)
+    st = hass.states.get("sensor.powerplanner_standby_loss")
+    assert float(st.state) == pytest.approx(7.2, abs=0.15)
+    assert st.attributes["stretches"] == 1 and st.attributes["units"][0]["watts"] == pytest.approx(7.2, abs=0.15)
+    coord = hass.config_entries.async_entries(DOMAIN)[0].runtime_data
+    assert coord.spec.standby_w == pytest.approx(7.2, abs=0.15)
+
+
+async def test_standby_loss_without_history_is_zero_and_says_so(hass: HomeAssistant, amsterdam) -> None:
+    _register_tibber(hass)
+    _marstek_states(hass, "m1")
+    _other_states(hass)
+    await _setup(hass)
+    st = hass.states.get("sensor.powerplanner_standby_loss")
+    assert float(st.state) == 0.0 and "not measured yet" in st.attributes["source"]

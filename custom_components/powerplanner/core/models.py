@@ -72,8 +72,13 @@ class BatterySpec:
     eta_rt: float
     wear_eur_per_kwh: float
     allow_grid_export: bool = False
+    # Constant self-consumption (W, DC). Above the floor it drains the stored energy; at the
+    # floor the device recharges itself from the grid (core/standby.py). 0 = not modelled.
+    standby_w: float = 0.0
 
     def __post_init__(self) -> None:
+        if self.standby_w < 0:
+            raise ValueError("standby_w must be >= 0")
         if not 0 < self.eta_rt <= 1:
             raise ValueError("eta_rt must be in (0, 1]")
         if not 0 <= self.min_soc < self.max_soc <= 1:

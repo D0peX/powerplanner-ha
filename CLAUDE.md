@@ -458,7 +458,7 @@ each quarter `source = hourly_stats | raw`.
 
 Prices (import/export/taxes/fees), eta_rt (set + measured), wear, standby loss, min_margin,
 risk_buffer, replan_threshold, terminal value percentile, SOC min/max/hardware floor,
-max charge/discharge W (from connector), PV forecast P50/P90, gross-load
+max charge/discharge W (from connector), standby_w (measured), PV forecast P50/P90, gross-load
 forecast P50/P90, temperature/degree days, flex-load availability, dwell time, command
 latency, P1 loop deadband/ramp, override timeout, timezone/DST, tariff profile, price
 resolution.
@@ -658,6 +658,35 @@ v0.4.1 (29 Nov 2026):
   surplus at cheap ones. Maintainer: not worth building.
 - Marstek controller: RS485 enable is re-sent only after `VERIFY_AFTER_S`, not on every
   follower step while the read-back still lags (was a write every 5 s for up to 30 s).
+
+v0.4.2 (29 Nov 2026): **standby loss** (`core/standby.py`).
+- Measured on the reference install: idle 28-29 Nov, SOC 41.5 -> 38.1 % in 24.3 h at 0 W AC =
+  **7.2 W** (0.17 kWh/day); old-EMS period 6.8-7.8 W in 7 idle stretches. Above the floor it comes
+  from the stored energy; at the floor the device recharges itself from the grid (maintainer:
+  to ~14 %, vendor specific, **unverified**: the history shows 12 -> 11 % and then 8.5 h at 11 %
+  without a visible charge; integer-% SOC there).
+- Estimator: idle stretches (|AC| <= 15 W, >= 3 h, clear of the floor), hours-weighted SOC drop,
+  >= 6 h total. Coordinator re-measures every 6 h from the recorder (7 days, per unit, summed);
+  `sensor.powerplanner_standby_loss` (diagnostic, W, attributes idle hours/stretches/units).
+- Planner: `BatterySpec.standby_w`; above the floor the cost-to-go is read a fraction of a SOC
+  step lower (linear interpolation), at the floor import price / eta_c is charged per quarter.
+- Backtest (`--standby-w 7.2`, `--plan-standby`), forecast load, follow, eta 0.85:
+
+| Jan-Oct 2026 data | no drain | drain, planner ignores | drain, planner knows |
+|---|---|---|---|
+| 2027 rules | EUR 179.99 | EUR 168.27 | EUR 168.00 |
+| 2026 rules | EUR 90.60 | EUR 76.98 | EUR 77.41 |
+| Nov 2026 (17.6 d) | EUR 3.68 | EUR 2.44 | EUR 2.48 |
+
+  The drain is a real cost of owning the battery (~EUR 12-14 per 10 months, 51 kWh), but planning
+  with it changes nothing: the loss is paid either way, only from stored energy or from the grid
+  at a similar price. Kept in the planner because it makes plan cost and stored_value honest.
+- Caveat: the 85 % lifetime round-trip sensor (discharged / charged) already contains part of the
+  drain, so eta 0.85 plus explicit drain double counts a little (conversion efficiency is higher;
+  needs the commissioning date to separate).
+- Battery-size backtest (29 Nov, 2027 rules, Jan-Oct, forecast load, follow, no drain): 1-4 units
+  EUR 180 / 244 / 264 / 278; 2500 W per unit adds nothing. Each extra unit also drains ~7 W
+  (~EUR 14/year), so the 2nd unit nets ~EUR 60/year (~17 years on EUR 1000, price unverified).
 
 Known gaps (next steps):
 - Load profile is net load (PV of past days included), PV forecast is subtracted again:

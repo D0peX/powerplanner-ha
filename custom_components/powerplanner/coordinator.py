@@ -14,6 +14,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from homeassistant.components.recorder import get_instance
+from homeassistant.components.recorder.history import state_changes_during_period
 from homeassistant.components.recorder.statistics import statistics_during_period
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
@@ -52,6 +53,7 @@ from .core.planner import plan as run_plan
 from .core.prices import parse_price_list, parse_tibber_get_prices, to_quarters
 from .core.shadow import ShadowLog
 from .core.solar import p90_from_p50, solar_noon, spread_total
+from .core.standby import StandbyEstimate, estimate_standby_w
 from .core.tariff import nl_profile
 
 _LOGGER = logging.getLogger(__name__)
@@ -82,6 +84,8 @@ class PlannerState:
     battery: dict[str, Any] = field(default_factory=dict)
     eta_rt: float | None = None
     eta_measured_uncorrected: float | None = None
+    standby_w: float | None = None
+    standby_info: dict[str, Any] = field(default_factory=dict)
     wear_ct: float | None = None
     min_margin_ct: float | None = None
     stored_cost_ct: float | None = None
@@ -131,6 +135,9 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         self.control: dict[str, Any] = {"state": "shadow"}
         self._control_busy = False
         self._unit_limits: tuple[list[float], list[float]] = ([], [])
+        self._standby: StandbyEstimate | None = None
+        self._standby_units: list[dict[str, Any]] = []
+        self._standby_at: datetime | None = None
 
     # ---------------------------------------------------------------- lifecycle
     async def async_load(self) -> None:
@@ -407,6 +414,64 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         hourly = net_load_hourly(imp, series(exp_ids), series(chg_ids), series(dis_ids))
         self._profile = build_load_profile(hourly, self.tz)
 
+    # ---------------------------------------------------------------- standby drain
+    async def _refresh_standby(self, now: datetime) -> None:
+        """Measure each unit's self-consumption from idle SOC drift in the recorder history.
+
+        Units are summed (one virtual battery); a unit without a usable estimate contributes
+        nothing, and the attribute says so. Recorder errors keep the previous estimate.
+        """
+        if self._standby_at and now - self._standby_at < timedelta(hours=PROFILE_REFRESH_HOURS):
+            return
+        self._standby_at = now
+        start = now - timedelta(days=PROFILE_DAYS)
+        total = hours = 0.0
+        stretches = 0
+        units: list[dict[str, Any]] = []
+        for b in self._batteries():
+            soc_id, pw_id = b.get("soc"), b.get("power")
+            cap = self._num(b.get("capacity_entity"), "energy") or float(b.get("capacity_kwh") or 0)
+            if not soc_id or not pw_id or cap <= 0:
+                units.append({"name": b.get("name"), "watts": None, "note": "no SOC/power entity"})
+                continue
+            try:
+                hist = await get_instance(self.hass).async_add_executor_job(
+                    self._history, start, now, [soc_id, pw_id])
+            except Exception as err:  # noqa: BLE001 - recorder errors must not stop planning
+                _LOGGER.debug("standby history unavailable: %s", err)
+                return
+
+            def series(eid: str, scale: float) -> list[tuple[datetime, float | None]]:
+                out = []
+                for st in hist.get(eid, []):
+                    try:
+                        out.append((st.last_changed, float(st.state) * scale))
+                    except (TypeError, ValueError):
+                        out.append((st.last_changed, None))
+                return out
+
+            floor = cap * float(self.cfg[CONF_MIN_SOC]) / 100
+            cur = self.hass.states.get(pw_id)
+            unit = cur.attributes.get("unit_of_measurement", "W") if cur else "W"
+            est = estimate_standby_w(series(soc_id, cap / 100), series(pw_id, POWER_UNITS.get(unit, 1.0)),
+                                     floor, end=now)
+            units.append({"name": b.get("name"), "watts": None if est is None else round(est.watts, 1),
+                          "idle_hours": None if est is None else round(est.hours, 1),
+                          "stretches": None if est is None else est.stretches})
+            if est is not None:
+                total += est.watts
+                hours += est.hours
+                stretches += est.stretches
+        self._standby_units = units
+        self._standby = StandbyEstimate(total, hours, stretches) if hours > 0 else None
+
+    def _history(self, start: datetime, end: datetime, entity_ids: list[str]) -> dict[str, list[Any]]:
+        out: dict[str, list[Any]] = {}
+        for eid in entity_ids:
+            out.update(state_changes_during_period(self.hass, start, end, eid, no_attributes=True,
+                                                   include_start_time_state=True))
+        return out
+
     # ---------------------------------------------------------------- PV forecast
     def _pv_forecast(self, now: datetime, quarters: list[datetime]) -> tuple[dict[datetime, float], float | None, float | None, float]:
         lat, lon = self.hass.config.latitude, self.hass.config.longitude
@@ -465,12 +530,22 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
             wear = wear_from_purchase(float(purchase), float(cycles), cap, float(cfg[CONF_DOD]), eta ** 0.5)
         spec = BatterySpec(capacity_kwh=cap, min_soc=float(cfg[CONF_MIN_SOC]) / 100,
                            max_soc=float(cfg[CONF_MAX_SOC]) / 100, max_charge_w=max_c,
-                           max_discharge_w=max_d, eta_rt=eta, wear_eur_per_kwh=wear)
+                           max_discharge_w=max_d, eta_rt=eta, wear_eur_per_kwh=wear,
+                           standby_w=self._standby.watts if self._standby else 0.0)
         soc_kwh = min(max(soc_kwh, spec.e_min), spec.e_max)
         state.battery = {"soc_pct": round(soc_kwh / cap * 100, 1), "max_charge_w": max_c,
                          "max_discharge_w": max_d, "capacity_kwh": cap, "min_soc_pct": cfg[CONF_MIN_SOC],
                          "power_w": self._battery_power(), "units": per_unit}
         state.wear_ct = round(wear * 100, 2)
+        state.standby_w = round(spec.standby_w, 1)
+        state.standby_info = {
+            "source": "measured: SOC drift while idle, last %d days" % PROFILE_DAYS if self._standby
+            else "not measured yet (needs >= 6 h idle above the floor); planned with 0 W",
+            "idle_hours": round(self._standby.hours, 1) if self._standby else 0.0,
+            "stretches": self._standby.stretches if self._standby else 0,
+            "kwh_per_day": round(spec.standby_w * 24 / 1000, 3),
+            "units": self._standby_units,
+            "note": "above the floor from stored energy; at the floor recharged from the grid"}
         state.eta_rt = eta
         return spec, soc_kwh
 
@@ -531,6 +606,7 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         if self._need_price_fetch(now):
             await self._fetch_prices(now)
         await self._refresh_profile(now)
+        await self._refresh_standby(now)
 
         prices = [p for p in self._prices if p[0] + QUARTER > now]
         if self._price_error:
