@@ -74,7 +74,7 @@ battery, including wear:
 
 | Rules | Plan executed as fixed power | Windows + follow the meter | Perfect load foresight (upper bound) |
 |---|---|---|---|
-| 2026 (netting) | EUR 89 | EUR 91 | EUR 84-96 |
+| 2026 (netting) | EUR 89 | EUR 91 | EUR 84 (earlier run at 83 % efficiency) |
 | 2027 (no netting) | EUR 138 | **EUR 182** | EUR 202 |
 
 - From 2027 the battery mainly stores solar: an exported kWh earns about 3 ct, a stored one
