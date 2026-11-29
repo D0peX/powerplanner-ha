@@ -652,6 +652,10 @@ v0.4.1 (29 Nov 2026):
   winter the peak load exceeds what a 1000 W / 4.5 kWh battery can deliver anyway; in summer
   the fit is off. Not wired into HA. Revisit for flex loads (heat pump shifting) or a bigger
   battery.
+- Surplus inside a discharge window is not absorbed (follower goes to 0 W). Measured (backtest
+  metric, 2027 rules, Jan-Oct): 24.5 of 795 kWh export would have fit in the battery, worth at
+  most EUR 0.48 (oracle load: 5.8 kWh, EUR 0.01). Discharge windows sit at dear hours, solar
+  surplus at cheap ones. Maintainer: not worth building.
 - Marstek controller: RS485 enable is re-sent only after `VERIFY_AFTER_S`, not on every
   follower step while the read-back still lags (was a write every 5 s for up to 30 s).
 

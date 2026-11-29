@@ -194,6 +194,7 @@ def run(rows: List[Row], bat: BatterySpec, cfg: PlannerConfig, start_soc: Option
     fc = Forecaster(rows, temp=temp) if load == "forecast" else None
     sim_cost = sim_wear = sim_dis = sim_ch = 0.0
     batt_to_grid = grid_to_batt_unplanned = 0.0
+    exp_total = exp_in_dis_win = exp_in_dis_win_val = 0.0  # surplus exported, and inside a discharge window
     switches = 0
     prev_dir = 0
     log = []
@@ -223,6 +224,16 @@ def run(rows: List[Row], bat: BatterySpec, cfg: PlannerConfig, start_soc: Option
         pos += 1
         grid = r.net_load + ac_in - ac_out
         batt_to_grid += max(0.0, ac_out - max(r.net_load, 0.0))
+        if grid < 0:
+            exp_total += -grid
+            if execution == "follow" and d.follow and d.power_w > 0:
+                # Surplus exported while a discharge window was active: could the battery have
+                # absorbed it, and what is that worth (stored value x eta - export price)?
+                room_ac = max(bat.e_max - (soc - ac_out / bat.eta_d), 0.0) / bat.eta_c
+                cap = bat.max_charge_w / 1000 * 0.25
+                kwh = min(-grid, room_ac, cap)
+                exp_in_dis_win += kwh
+                exp_in_dis_win_val += kwh * max(q.stored_value_eur_per_kwh * bat.eta_rt - r.p_exp, 0.0)
         if q.mode.value == "ABSORB_PV" or (execution == "follow" and d.follow and d.power_w < 0):
             grid_to_batt_unplanned += max(0.0, ac_in - max(-r.net_load, 0.0))
         direction = 1 if ac_out > 0.01 else (-1 if ac_in > 0.01 else 0)
@@ -275,6 +286,7 @@ def run(rows: List[Row], bat: BatterySpec, cfg: PlannerConfig, start_soc: Option
         rec_avg_dis=(sum(r.dis * r.p_imp for r in rows) / rec_dis) if rec_dis else 0,
         sim_cost=sim_cost, sim_wear=sim_wear, sim_ch=sim_ch, sim_dis=sim_dis, sim_dsoc=sim_dsoc,
         stored_cost=tracker.eur_per_deliverable_kwh, batt_to_grid=batt_to_grid,
+        exp_total=exp_total, exp_in_dis_win=exp_in_dis_win, exp_in_dis_win_val=exp_in_dis_win_val,
         grid_to_batt_unplanned=grid_to_batt_unplanned, switches=switches, load=load, execution=execution, tol=tol, soc_known=soc_known, start_soc_kwh=soc0,
         implied_eta=implied_eta_rt(rec_ch, rec_dis, rec_dsoc) if soc_known else None,
         daily=dict(daily), group=group,
@@ -309,7 +321,9 @@ def report(res: dict, bat: BatterySpec, cfg: PlannerConfig) -> str:
               f"{'':<14} load {res['load']}, execution {res['execution']}"
               + (f" (window tol {res['tol'] * 100:.1f} ct)" if res['execution'] == 'follow' else "")
               + f": battery->grid {res['batt_to_grid']:.2f} kWh, grid->battery in PV mode "
-              f"{res['grid_to_batt_unplanned']:.2f} kWh, {res['switches']} switches"),
+              f"{res['grid_to_batt_unplanned']:.2f} kWh, {res['switches']} switches\n"
+              f"{'':<14} grid export {res['exp_total']:.1f} kWh, of which absorbable inside a discharge "
+              f"window {res['exp_in_dis_win']:.2f} kWh (worth up to EUR {res['exp_in_dis_win_val']:.2f})"),
     ]
     if res["implied_eta"]:
         lines.append(f"{'':<14} implied round-trip efficiency from energy and SOC: {res['implied_eta']:.3f} "
