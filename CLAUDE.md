@@ -637,10 +637,12 @@ v0.4.1 (29 Nov 2026):
   prices. `tests/tools/test_examples.py` asserts what the README says. Found while building
   them: on a negative-price day the battery can only free what the house uses before noon
   (no grid discharge), so most surplus is still exported at a negative price; curtailment is
-  the missing lever. `HOLD_FOR_LATER_PEAK` is shown between quarters of *equal* price (reason
-  text wrong, outcome equal). Charging on a flat-price night happens as late as possible
-  (good for PV, fragile if charging is slower than planned): proposal, tie-break early before
-  a grid peak, late when PV comes in between.
+  the missing lever. `HOLD_FOR_LATER_PEAK` between equal-price quarters: accepted by the
+  maintainer (factually a later quarter of the same peak; live, the window explanation is
+  shown). Late charging on exactly flat prices is an artefact of synthetic examples (real
+  quarter prices rarely tie); no tie-break rule. Real risk instead: charge taper near full SOC
+  (unverified for the Marstek) -> measure on an active evening and, if present, model charge
+  power as a function of SOC.
 - **Outdoor temperature** (`core/temperature.py`, backtest `--temp`): daily net load vs
   heating degree days (base 16 C) on `sensor.openweathermap_temperature`, Jan-Nov 2026:
   2.7 kWh per degree day, R^2 0.79. A rolling 28-day fit (self-disabling without a usable fit)
