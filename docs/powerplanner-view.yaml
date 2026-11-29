@@ -30,7 +30,8 @@ sections:
         entity: sensor.powerplanner_stored_value
         grid_options: {columns: 3}
       - type: tile
-        entity: sensor.powerplanner_expected_savings
+        entity: sensor.powerplanner_setpoint
+        name: Setpoint (shadow, follows P1)
         grid_options: {columns: 3}
       - type: markdown
         grid_options: {columns: full}
@@ -51,10 +52,12 @@ sections:
         grid_options: {columns: full}
         text_only: true
         content: >-
-          The battery discharges where the price rises above the value of a stored kWh by more
-          than wear ({{ state_attr('sensor.powerplanner_efficiency', 'wear_ct_per_kwh') }} ct),
-          and charges where price / efficiency falls below it. Close together means: not worth
-          the losses, do nothing.
+          Green: discharge window. Inside it the battery follows the household load (never
+          exports) until the planned SOC is reached; quarters within the price tolerance of the
+          planned ones join the window. Yellow: PV absorb window. Orange: grid charging.
+          The battery only acts where the price beats the value of a stored kWh (dashed) by more
+          than wear ({{ state_attr('sensor.powerplanner_efficiency', 'wear_ct_per_kwh') }} ct)
+          plus the minimum margin.
       - type: custom:apexcharts-card
         grid_options: {columns: full}
         graph_span: 34h
@@ -78,22 +81,59 @@ sections:
         series:
           - entity: sensor.powerplanner_plan
             extend_to: false  # no fake line past the known horizon
-            name: Discharge at
+            name: Discharge window
             yaxis_id: ct
-            type: column
+            type: area
+            curve: straight
+            opacity: 0.3
+            stroke_width: 0
             color: "#2e9e5b"
             data_generator: |
-              return (entity.attributes.quarters || []).map(q =>
-                [new Date(q.start).getTime(), q.power_w > 0 ? q.price_ct : null]);
+              const W = (entity.attributes.windows || []).filter(w => w.kind === 'discharge')
+                .map(w => [Date.parse(w.start), Date.parse(w.end)]);
+              const out = [];
+              for (const q of entity.attributes.quarters || []) {
+                const t = Date.parse(q.start);
+                const v = W.some(([a, b]) => t >= a && t < b) ? q.price_ct : null;
+                out.push([t, v], [t + 899000, v]);
+              }
+              return out;
           - entity: sensor.powerplanner_plan
-            extend_to: false  # no fake line past the known horizon
-            name: Charge at
+            extend_to: false
+            name: PV absorb window
             yaxis_id: ct
-            type: column
-            color: "#e8892c"
+            type: area
+            curve: straight
+            opacity: 0.3
+            stroke_width: 0
+            color: "#e8b02c"
             data_generator: |
-              return (entity.attributes.quarters || []).map(q =>
-                [new Date(q.start).getTime(), q.power_w < 0 ? q.price_ct : null]);
+              const W = (entity.attributes.windows || []).filter(w => w.kind === 'absorb')
+                .map(w => [Date.parse(w.start), Date.parse(w.end)]);
+              const out = [];
+              for (const q of entity.attributes.quarters || []) {
+                const t = Date.parse(q.start);
+                const v = W.some(([a, b]) => t >= a && t < b) ? q.price_ct : null;
+                out.push([t, v], [t + 899000, v]);
+              }
+              return out;
+          - entity: sensor.powerplanner_plan
+            extend_to: false
+            name: Grid charge
+            yaxis_id: ct
+            type: area
+            curve: straight
+            opacity: 0.4
+            stroke_width: 0
+            color: "#e8692c"
+            data_generator: |
+              const out = [];
+              for (const q of entity.attributes.quarters || []) {
+                const t = Date.parse(q.start);
+                const v = q.mode === 'CHARGE_GRID' ? q.price_ct : null;
+                out.push([t, v], [t + 899000, v]);
+              }
+              return out;
           - entity: sensor.powerplanner_plan
             extend_to: false  # no fake line past the known horizon
             name: Import price
@@ -162,10 +202,30 @@ sections:
         series:
           - entity: sensor.powerplanner_plan
             extend_to: false  # no fake line past the known horizon
-            name: Battery power
+            name: Discharge window (follows load up to)
+            yaxis_id: w
+            type: area
+            curve: straight
+            opacity: 0.25
+            stroke_width: 0
+            color: "#2e9e5b"
+            data_generator: |
+              const cap = (entity.attributes.battery || {}).max_discharge_w || 0;
+              const W = (entity.attributes.windows || []).filter(w => w.kind === 'discharge')
+                .map(w => [Date.parse(w.start), Date.parse(w.end)]);
+              const out = [];
+              for (const q of entity.attributes.quarters || []) {
+                const t = Date.parse(q.start);
+                const v = W.some(([a, b]) => t >= a && t < b) ? Math.min(cap, Math.max(q.net_load_kwh || 0, 0) * 4000) : null;
+                out.push([t, v], [t + 899000, v]);
+              }
+              return out;
+          - entity: sensor.powerplanner_plan
+            extend_to: false
+            name: Planned (DP) power
             yaxis_id: w
             type: column
-            color: "#2e9e5b"
+            color: "#1f6f40"
             data_generator: |
               return (entity.attributes.quarters || []).map(q => [new Date(q.start).getTime(), q.power_w]);
           - entity: sensor.powerplanner_plan
@@ -216,6 +276,9 @@ sections:
     cards:
       - type: heading
         heading: Economics
+      - type: tile
+        entity: sensor.powerplanner_expected_savings
+        grid_options: {columns: full}
       - type: tile
         entity: sensor.powerplanner_margin_now
         grid_options: {columns: full}

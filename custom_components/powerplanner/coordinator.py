@@ -19,7 +19,8 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.event import async_track_time_change
+from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.event import async_track_state_change_event, async_track_time_change
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
@@ -35,9 +36,12 @@ from .const import (
     CONF_TIBBER_HOME, CONF_VAT_PCT, CONF_WARRANTY_CYCLES, CONF_WEAR_CT, DEFAULTS, DOMAIN,
     PRICE_REFRESH_MINUTES, PRICE_RETRY_MINUTES, PRICE_SOURCE_ATTRIBUTES, PRICE_SOURCE_TIBBER,
     PROFILE_DAYS, PROFILE_REFRESH_HOURS, PUBLISH_HOUR, STORAGE_VERSION, VALUE_MAX_AGE_MINUTES,
+    CONF_WINDOW_TOL_CT, FOLLOW_MIN_INTERVAL_S, SIGNAL_SETPOINT, CONF_IMPORT_POWER,
 )
 from .core import reasons
+from .core.dispatch import Dispatch, Window, dispatch_for, windows
 from .core.economics import StoredCostTracker, wear_from_purchase
+from .core.follow import LoadFollower
 from .core.forecast import (LoadProfile, build_intervals, build_load_profile, export_prices,
                             local_midnight, net_load_hourly)
 from .core.models import QUARTER, BatterySpec, Interval, Plan, PlannerConfig, QuarterPlan
@@ -61,6 +65,9 @@ class PlannerState:
     operating_mode: str = "shadow"
     plan: Plan | None = None
     intervals: list[Interval] = field(default_factory=list)
+    windows: list[Window] = field(default_factory=list)
+    dispatch: Dispatch | None = None
+    plan_mode: str | None = None  # the DP's label for this quarter (before windows)
     current: QuarterPlan | None = None
     mode: str = "IDLE"
     power_w: float = 0.0
@@ -112,6 +119,10 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         self.tracker: StoredCostTracker | None = None
         self._tracker_counters: tuple[float, float] | None = None
         self._tracker_estimated = True
+        self.follower: LoadFollower | None = None
+        self.spec: BatterySpec | None = None
+        self.setpoint: dict[str, Any] = {"watts": None, "reason": "no plan"}
+        self._follow_at: datetime | None = None
 
     # ---------------------------------------------------------------- lifecycle
     async def async_load(self) -> None:
@@ -126,6 +137,55 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
     def start_schedule(self) -> None:
         unsub = async_track_time_change(self.hass, self._on_tick, minute=[0, 15, 30, 45], second=5)
         self.config_entry.async_on_unload(unsub)
+        watch = [e for e in (self.cfg.get(CONF_IMPORT_POWER), self.cfg.get(CONF_EXPORT_POWER)) if e]
+        watch += [b["power"] for b in self._batteries() if b.get("power")]
+        self.config_entry.async_on_unload(self.async_add_listener(self.update_setpoint))
+        if self.cfg.get(CONF_IMPORT_POWER):
+            self.config_entry.async_on_unload(
+                async_track_state_change_event(self.hass, watch, self._on_meter))
+
+    @callback
+    def _on_meter(self, _event: Any) -> None:
+        now = dt_util.utcnow()
+        if self._follow_at and (now - self._follow_at).total_seconds() < FOLLOW_MIN_INTERVAL_S:
+            return
+        self._follow_at = now
+        self.update_setpoint()
+
+    @callback
+    def update_setpoint(self) -> None:
+        """Shadow load follower: what the battery would be told now. Never written to a device."""
+        s = self.data
+        if s is None or s.dispatch is None or self.follower is None or s.soc_kwh is None:
+            new = {"watts": None, "reason": "no plan"}
+        else:
+            imp = self._num(self.cfg.get(CONF_IMPORT_POWER), "power")
+            exp = self._num(self.cfg.get(CONF_EXPORT_POWER), "power") or 0.0
+            batt = self._battery_power()
+            soc = self._soc_now()
+            if imp is None or batt is None or soc is None:
+                new = {"watts": None, "reason": "meter or battery unavailable"}
+            else:
+                p1 = imp - exp
+                sp = self.follower.update(s.dispatch, p1, batt, soc)
+                w = s.dispatch.window
+                new = {"watts": round(sp.watts), "reason": sp.reason, "p1_w": round(p1),
+                       "battery_w": round(batt), "net_load_w": round(p1 + batt), "soc_kwh": round(soc, 3),
+                       "limit_kwh": None if s.dispatch.limit_kwh is None else round(s.dispatch.limit_kwh, 2),
+                       "window": None if w is None else w.to_dict()}
+        if new != self.setpoint:
+            self.setpoint = new
+            async_dispatcher_send(self.hass, f"{SIGNAL_SETPOINT}_{self.config_entry.entry_id}")
+
+    def _soc_now(self) -> float | None:
+        total = 0.0
+        for b in self._batteries():
+            pct = self._num(b.get("soc"))
+            cap = self._num(b.get("capacity_entity"), "energy") or float(b.get("capacity_kwh") or 0)
+            if pct is None or cap <= 0:
+                return None
+            total += pct / 100 * cap
+        return total
 
     @callback
     def _on_tick(self, _now: datetime) -> None:
@@ -428,8 +488,28 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         cur = result.quarters[0]
         state.plan, state.current = result, cur
         state.intervals = intervals
-        state.mode, state.power_w, state.reason = cur.mode.value, round(cur.power_w), cur.reason
+        state.plan_mode = cur.mode.value
+        state.windows = windows(result, intervals, spec, pcfg.min_margin_eur_per_kwh,
+                                float(self.cfg[CONF_WINDOW_TOL_CT]) / 100)
+        d = dispatch_for(result, state.windows, 0, spec, intervals)
+        state.dispatch = d
+        state.mode, state.power_w, state.reason = d.mode.value, round(d.power_w), cur.reason
         state.explanation = cur.explanation
+        if d.window is not None:
+            w = d.window
+            span = f"{w.start.astimezone(self.tz):%H:%M}-{w.end.astimezone(self.tz):%H:%M}"
+            if w.kind == "discharge":
+                state.reason = reasons.DISCHARGE_PEAK
+                state.explanation = (f"discharge window {span} (import >= {w.threshold_eur * 100:.1f} ct): "
+                                     f"follow household load up to {d.power_w:.0f} W, keep >= "
+                                     f"{w.limit_kwh:.2f} kWh. Plan: {cur.explanation}")
+            else:
+                state.reason = reasons.ABSORB_PV_BEFORE_DEARER
+                state.explanation = (f"absorb window {span} (export <= {w.threshold_eur * 100:.1f} ct): "
+                                     f"charge from PV surplus only, up to {w.limit_kwh:.2f} kWh. "
+                                     f"Plan: {cur.explanation}")
+        if self.spec != spec or self.follower is None:
+            self.spec, self.follower = spec, LoadFollower(spec)
         state.horizon_end = result.quarters[-1].start + QUARTER
         state.stored_value_ct = round(cur.stored_value_eur_per_kwh * 100, 1)
         state.terminal_value_ct = round(result.terminal_value_eur_per_kwh * 100, 1)

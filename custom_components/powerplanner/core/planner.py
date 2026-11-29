@@ -185,7 +185,7 @@ def plan(
         elif st.dk > 0:
             grid_part = st.ac_in - min(st.ac_in, iv.surplus_kwh)
             margin = as_charge
-            if grid_part > ch_tol:
+            if grid_part > ch_tol and grid_part > 0.5 * st.ac_in:  # mostly grid; a SOC-grid sliver stays PV
                 mode, reason = Mode.CHARGE_GRID, R.CHARGE_CHEAPEST_WINDOW
                 expl = f"charge at {_ct(iv.p_imp)}; a stored kWh is worth {_ct(sv)} later (eta_rt {bat.eta_rt:.3f})"
             else:

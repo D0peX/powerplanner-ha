@@ -1,0 +1,111 @@
+"""Windows + budget + follow-the-load execution (core/dispatch.py)."""
+
+from __future__ import annotations
+
+from conftest import make_intervals, reference_battery
+
+from core.dispatch import Dispatch, dispatch_for, execute_fixed, execute_quarter, windows
+from core.models import Mode, PlannerConfig
+from core.planner import plan
+
+CFG = PlannerConfig(min_margin_eur_per_kwh=0.03)
+
+
+def evening(load=0.5):
+    """29 Nov 2026 in miniature: a plateau of near-equal peak prices, little energy stored."""
+    prices = [0.37] * 8 + [0.425, 0.435, 0.432, 0.433, 0.435, 0.428, 0.434, 0.435, 0.435, 0.43] + [0.37] * 8
+    return prices, make_intervals(prices, load=load)
+
+
+def test_plateau_becomes_one_window_with_floor():
+    bat = reference_battery(wear_eur_per_kwh=0.039, eta_rt=0.85)
+    prices, ivs = evening()
+    soc = bat.e_min + 1.4
+    p = plan(ivs, bat, soc, CFG)
+    planned = [i for i, q in enumerate(p.quarters) if q.power_w > 1]
+    assert planned and len(planned) < 10, "energy-limited: the plan picks some peak quarters"
+    ws = [w for w in windows(p, ivs, bat, 0.03, tol=0.01) if w.kind == "discharge"]
+    assert len(ws) == 1
+    w = ws[0]
+    assert w.start <= p.quarters[planned[0]].start and w.end > p.quarters[planned[-1]].start
+    # every peak quarter within 1 ct of the cheapest planned one is inside the window
+    th = min(prices[i] for i in planned) - 0.01
+    for q, pr in zip(p.quarters, prices):
+        if pr >= th and pr > 0.4:
+            assert w.contains(q.start)
+    assert abs(w.limit_kwh - p.quarters[planned[-1]].soc_end_kwh) < 1e-9
+
+
+def test_follow_never_exports_and_carries_energy_over():
+    bat = reference_battery(wear_eur_per_kwh=0.039, eta_rt=0.85)
+    _, ivs = evening()
+    p = plan(ivs, bat, bat.e_min + 1.4, CFG)
+    ws = windows(p, ivs, bat, 0.03)
+    i = next(i for i, q in enumerate(p.quarters) if q.power_w > 1)
+    d = dispatch_for(p, ws, i, bat)
+    assert d.follow and d.mode == Mode.DISCHARGE and d.power_w == bat.max_discharge_w
+    soc = bat.e_min + 1.4
+    # real load lower than the forecast: follow covers only the load, fixed exports the rest
+    _, out_follow = execute_quarter(d, 0.10, soc, bat)
+    _, out_fixed = execute_fixed(p.quarters[i].power_w, soc, bat)
+    assert abs(out_follow - 0.10) < 1e-9
+    assert out_fixed > 0.2  # 0.2 kWh would be pushed to the grid / not used
+    # real load higher: follow uses the full 1000 W (no 922 W quantisation)
+    _, out_high = execute_quarter(d, 0.6, soc, bat)
+    assert abs(out_high - 0.25) < 1e-9
+
+
+def test_follow_stops_at_window_floor():
+    bat = reference_battery()
+    d = Dispatch(Mode.DISCHARGE, True, 1000, bat.e_min + 1.0)
+    _, out = execute_quarter(d, 0.6, bat.e_min + 1.05, bat)
+    assert abs(out - 0.05 * bat.eta_d) < 1e-9
+    _, out = execute_quarter(d, 0.6, bat.e_min + 1.0, bat)
+    assert out == 0.0
+
+
+def test_absorb_follow_takes_only_surplus_never_grid():
+    bat = reference_battery()
+    d = Dispatch(Mode.ABSORB_PV, True, -bat.max_charge_w, bat.e_max)
+    inp, out = execute_quarter(d, -0.2, bat.e_min + 1, bat)  # 0.2 kWh surplus
+    assert abs(inp - 0.2) < 1e-9 and out == 0.0
+    inp, _ = execute_quarter(d, 0.3, bat.e_min + 1, bat)  # no surplus -> no grid charging
+    assert inp == 0.0
+
+
+def test_absorb_window_from_pv_plan():
+    bat = reference_battery(wear_eur_per_kwh=0.02)
+    n = 24
+    prices = [0.30] * 16 + [0.40] * 8  # grid charging does not pay, PV does
+    pv = [0.0] * 8 + [0.5] * 8 + [0.0] * 8
+    ivs = make_intervals(prices, load=0.2, pv=pv, p_exp=[0.03] * n)
+    p = plan(ivs, bat, bat.e_min, CFG)
+    ws = windows(p, ivs, bat, 0.03)
+    ab = [w for w in ws if w.kind == "absorb"]
+    assert ab and all(ivs[8].start <= w.start and w.end <= ivs[16].start for w in ab)
+    k = next(i for i, q in enumerate(p.quarters) if ab[0].contains(q.start))
+    assert p.quarters[k].mode == Mode.ABSORB_PV
+    d = dispatch_for(p, ws, k, bat)
+    assert d.follow and d.power_w < 0
+
+
+def test_idle_quarter_absorbs_unforecast_pv_when_worth_it():
+    """Forecast saw no PV; real surplus appears. Export 3 ct, a stored kWh is worth more later."""
+    bat = reference_battery(wear_eur_per_kwh=0.02)
+    prices = [0.30] * 16 + [0.45] * 8
+    ivs = make_intervals(prices, load=0.2, p_exp=[0.03] * 24)
+    p = plan(ivs, bat, bat.e_min + 1.0, CFG)
+    d = dispatch_for(p, windows(p, ivs, bat, 0.03), 2, bat, ivs)
+    assert d.follow and d.power_w < 0 and d.limit_kwh == bat.e_max
+    inp, out = execute_quarter(d, -0.3, bat.e_min + 1.0, bat)  # unexpected 0.3 kWh surplus
+    assert abs(inp - 0.3) < 1e-9 and out == 0.0
+    assert execute_quarter(d, 0.2, bat.e_min + 1.0, bat) == (0.0, 0.0)  # no surplus: nothing
+
+
+def test_no_opportunistic_absorb_when_export_pays_more():
+    bat = reference_battery()
+    prices = [0.30] * 24
+    ivs = make_intervals(prices, load=0.2)  # export = import (netting): storing never pays
+    p = plan(ivs, bat, bat.e_min + 1.0, CFG)
+    d = dispatch_for(p, windows(p, ivs, bat, 0.03), 2, bat, ivs)
+    assert not d.follow and d.power_w == 0

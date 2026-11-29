@@ -120,5 +120,10 @@ The explanation of a block is that of its first quarter.
 - **Prices** are fetched at most once an hour, and from 15:00 every 10 minutes until
   tomorrow's prices are in.
 - **Load profile** (7-day median from the recorder statistics) is refreshed every 6 hours.
+- **Load follower** (`sensor.powerplanner_setpoint`): on every grid-meter or battery-power
+  update, at most every 5 s, it computes the battery setpoint for this quarter. In a discharge
+  window it covers the household load up to the power limit and never exports; in a PV window
+  (or when unforecast PV surplus is worth storing) it charges from surplus only, never from the
+  grid. Shadow mode: computed and shown, never sent to the battery.
 - No `replan_threshold` yet: a new plan replaces the old one every quarter, even if it is only
   marginally different (known gap).

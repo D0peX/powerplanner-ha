@@ -1,0 +1,182 @@
+"""From plan to execution: windows with an energy budget, executed by following the load.
+
+Pure Python, never import homeassistant.
+
+The DP plans energy per quarter on a *forecast* of net load. Executing that as a fixed power
+per quarter has two problems: when the real load is lower, the battery exports (worth little
+after netting ends); when it is higher, the battery could have covered more. And with many
+near-equal prices the plan scatters single quarters, which only adds switching.
+
+So the plan is turned into **windows**:
+
+- discharge window: the planned discharge quarters plus neighbouring quarters whose import
+  price is at most `tol` below the cheapest planned discharge quarter in the window (and still
+  worth more than keeping the energy). Inside, the battery follows the household load (never
+  exports), down to a **floor**: the SOC the plan wants to keep after the window.
+- absorb window: same for PV surplus with the export price, up to a **ceiling**.
+
+Energy not used in one quarter simply stays for the next quarter of the window; the rolling
+re-plan (every quarter) moves what is left after the window. The cost of following the load
+instead of the exact plan is bounded by `tol` per kWh.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import List, Optional, Sequence, Tuple
+
+from .models import QUARTER, QUARTER_H, BatterySpec, Interval, Mode, Plan
+
+_W = 1.0  # power below this counts as zero
+
+
+@dataclass(frozen=True)
+class Window:
+    kind: str  # "discharge" | "absorb"
+    start: datetime
+    end: datetime  # exclusive
+    limit_kwh: float  # discharge: SOC floor; absorb: SOC ceiling (absolute, DC kWh)
+    threshold_eur: float  # cheapest import price (discharge) / dearest export price (absorb) allowed
+    planned_kwh: float  # AC energy the plan moves inside the window
+
+    def contains(self, ts: datetime) -> bool:
+        return self.start <= ts < self.end
+
+    def to_dict(self) -> dict:
+        return {"kind": self.kind, "start": self.start.isoformat(), "end": self.end.isoformat(),
+                "limit_kwh": round(self.limit_kwh, 2), "threshold_ct": round(self.threshold_eur * 100, 1),
+                "planned_kwh": round(self.planned_kwh, 2)}
+
+
+@dataclass(frozen=True)
+class Dispatch:
+    """What the executor does in one quarter."""
+
+    mode: Mode
+    follow: bool  # True: follow P1 (discharge to load / absorb surplus); False: fixed power
+    power_w: float  # fixed: planned power (+ discharge); follow: max power in that direction
+    limit_kwh: Optional[float]  # follow discharge: floor; follow absorb: ceiling; fixed: planned SOC end
+    window: Optional[Window] = None
+
+
+def windows(plan: Plan, intervals: Sequence[Interval], battery: BatterySpec,
+            min_margin: float, tol: float = 0.01) -> List[Window]:
+    """Discharge and absorb windows derived from the plan (see module docstring)."""
+    qs = plan.quarters
+    ivs = {i.start: i for i in intervals}
+    n = len(qs)
+    if n == 0:
+        return []
+    price = [ivs[q.start].p_imp if q.start in ivs else 0.0 for q in qs]
+    pexp = [ivs[q.start].p_exp if q.start in ivs else 0.0 for q in qs]
+    dis = [q.power_w > _W for q in qs]
+    chg = [q.power_w < -_W for q in qs]
+    # Charging mostly from forecast PV surplus counts as absorbing, even if the SOC grid makes the
+    # plan take a sliver from the grid (the executor then takes only the real surplus).
+    absorb = [c and q.start in ivs and ivs[q.start].surplus_kwh >= 0.5 * (-q.power_w) * QUARTER_H / 1000
+              for c, q in zip(chg, qs)]
+    wear = battery.wear_eur_per_kwh
+    out: List[Window] = []
+
+    def build(kind: str, member: List[bool], blocked: List[bool], key: List[float]) -> None:
+        # key: price as "goodness" (higher = better quarter for this action)
+        runs: List[Tuple[int, int, float]] = []  # first, last planned member, threshold
+        for t in range(n):
+            if not member[t]:
+                continue
+            if runs:
+                a, b, th = runs[-1]
+                th2 = min(th, key[t])
+                if all(not blocked[u] and key[u] >= th2 - tol for u in range(b + 1, t)):
+                    runs[-1] = (a, t, th2)
+                    continue
+            runs.append((t, t, key[t]))
+        taken = [False] * n
+        for a, b, th in runs:
+            for u in range(a, b + 1):
+                taken[u] = True
+        for a, b, th in runs:
+            keep_after = qs[b].stored_value_eur_per_kwh  # value of energy kept past the window
+
+            def ok(u: int) -> bool:
+                if taken[u] or blocked[u] or key[u] < th - tol:
+                    return False
+                if kind == "discharge":  # still worth more than keeping it
+                    return price[u] - wear - min_margin >= keep_after - tol
+                return qs[u].start in ivs and ivs[qs[u].start].surplus_kwh > 0  # only where PV is expected
+
+            lo, hi = a, b
+            while lo - 1 >= 0 and ok(lo - 1):
+                lo -= 1
+                taken[lo] = True
+            while hi + 1 < n and ok(hi + 1):
+                hi += 1
+                taken[hi] = True
+            moved = sum(abs(qs[u].power_w) * QUARTER_H / 1000 for u in range(lo, hi + 1) if member[u])
+            limit = qs[b].soc_end_kwh
+            thr = th - tol if kind == "discharge" else -(th - tol)
+            out.append(Window(kind, qs[lo].start, qs[hi].start + QUARTER, limit, thr, moved))
+
+    build("discharge", dis, chg, price)
+    build("absorb", absorb, [d or (c and not a) for d, c, a in zip(dis, chg, absorb)], [-p for p in pexp])
+    out.sort(key=lambda w: w.start)
+    return out
+
+
+def dispatch_for(plan: Plan, wins: Sequence[Window], index: int, battery: BatterySpec,
+                 intervals: Optional[Sequence[Interval]] = None) -> Dispatch:
+    """Executor instruction for quarter `index` of the plan.
+
+    With `intervals`, an idle quarter becomes an *opportunistic absorb*: if PV surplus shows up
+    that the forecast missed, store it when a stored kWh is worth more than exporting it
+    (p_exp < stored_value x eta_rt). Without surplus nothing happens; it never charges from
+    the grid. Capacity is kept free when negative export prices lie ahead in the plan.
+    """
+    q = plan.quarters[index]
+    for w in wins:
+        if w.contains(q.start):
+            if w.kind == "discharge":
+                return Dispatch(Mode.DISCHARGE, True, battery.max_discharge_w, w.limit_kwh, w)
+            return Dispatch(Mode.ABSORB_PV, True, -battery.max_charge_w, w.limit_kwh, w)
+    if q.power_w < -_W:
+        return Dispatch(Mode.CHARGE_GRID, False, q.power_w, q.soc_end_kwh)
+    if q.power_w > _W:  # discharge outside a window cannot happen, keep it safe anyway
+        return Dispatch(q.mode, True, q.power_w, q.soc_end_kwh)
+    if intervals is not None:
+        iv = next((i for i in intervals if i.start == q.start), None)
+        if iv is not None and iv.p_exp < q.stored_value_eur_per_kwh * battery.eta_rt:
+            neg_ahead = any(i.p_exp < 0 for i in intervals if i.start > q.start)
+            ceiling = q.soc_end_kwh if neg_ahead else battery.e_max
+            return Dispatch(Mode.IDLE, True, -battery.max_charge_w, ceiling)
+    return Dispatch(Mode.IDLE, False, 0.0, None)
+
+
+def execute_quarter(d: Dispatch, net_load_kwh: float, soc_kwh: float,
+                    battery: BatterySpec) -> Tuple[float, float]:
+    """Quarter-level simulation of the executor: returns (ac_in, ac_out) in kWh.
+
+    net_load_kwh is the *actual* household net load (load - PV) of the quarter.
+    Follow mode never exports battery energy and never charges from the grid.
+    """
+    b = battery
+    room_dc = max(b.e_max - soc_kwh, 0.0)
+    avail_dc = max(soc_kwh - b.e_min, 0.0)
+    if d.follow and d.power_w > 0:
+        floor = b.e_min if d.limit_kwh is None else max(d.limit_kwh, b.e_min)
+        cap = min(d.power_w, b.max_discharge_w) / 1000 * QUARTER_H
+        return 0.0, max(min(cap, max(net_load_kwh, 0.0), max(soc_kwh - floor, 0.0) * b.eta_d), 0.0)
+    if d.follow and d.power_w < 0:
+        ceil = b.e_max if d.limit_kwh is None else min(d.limit_kwh, b.e_max)
+        cap = min(-d.power_w, b.max_charge_w) / 1000 * QUARTER_H
+        return max(min(cap, max(-net_load_kwh, 0.0), max(ceil - soc_kwh, 0.0) / b.eta_c), 0.0), 0.0
+    if d.power_w > 0:
+        return 0.0, min(d.power_w / 1000 * QUARTER_H, avail_dc * b.eta_d)
+    if d.power_w < 0:
+        return min(-d.power_w / 1000 * QUARTER_H, room_dc / b.eta_c), 0.0
+    return 0.0, 0.0
+
+
+def execute_fixed(power_w: float, soc_kwh: float, battery: BatterySpec) -> Tuple[float, float]:
+    """The plan's power as a fixed setpoint, only clamped by SOC limits."""
+    return execute_quarter(Dispatch(Mode.IDLE, False, power_w, None), 0.0, soc_kwh, battery)

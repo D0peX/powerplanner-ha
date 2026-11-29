@@ -28,7 +28,9 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "custom_components" / "powerplanner"))
 
+from core.dispatch import dispatch_for, execute_fixed, execute_quarter, windows  # noqa: E402
 from core.economics import StoredCostTracker  # noqa: E402
+from core.forecast import build_load_profile  # noqa: E402
 from core.models import QUARTER, BatterySpec, Interval, PlannerConfig  # noqa: E402
 from core.planner import plan  # noqa: E402
 from core.tariff import NL_2026, NL_2027, TariffPeriod, TariffProfile  # noqa: E402
@@ -114,8 +116,43 @@ def implied_eta_rt(ch: float, dis: float, dsoc_dc: float) -> Optional[float]:
     return e * e
 
 
+def hourly_net_load(rows: List[Row]) -> List[tuple]:
+    """Actual net load per UTC hour (kWh), for the rolling load forecast."""
+    acc: dict = defaultdict(float)
+    for r in rows:
+        acc[r.ts.replace(minute=0)] += r.net_load
+    return sorted(acc.items())
+
+
+class Forecaster:
+    """Live-like net-load forecast: median per local hour over the previous `days` days."""
+
+    def __init__(self, rows: List[Row], days: int = 7):
+        self.hourly = hourly_net_load(rows)
+        self.days = days
+        self.fallback = sum(r.net_load for r in rows) / len(rows)
+        self._key = None
+        self._profile = None
+
+    def profile(self, now: datetime):
+        key = (now.astimezone(TZ).date(), now.astimezone(TZ).hour // 6)  # refresh every 6 h, like live
+        if key != self._key:
+            lo = now - timedelta(days=self.days)
+            self._profile = build_load_profile([(t, v) for t, v in self.hourly if lo <= t < now - timedelta(hours=1)], TZ)
+            self._key = key
+        return self._profile
+
+    def interval(self, r: Row, now: datetime) -> Interval:
+        prof = self.profile(now)
+        n = prof.quarter_kwh(r.ts, TZ, self.fallback) if prof else self.fallback
+        return Interval(r.ts, r.p_imp, r.p_exp, load_kwh=max(n, 0.0), pv_kwh=0.0)
+
+
 def run(rows: List[Row], bat: BatterySpec, cfg: PlannerConfig, start_soc: Optional[float],
-        publish_hour: int, out_csv: Optional[str] = None, replan_every: int = 1) -> dict:
+        publish_hour: int, out_csv: Optional[str] = None, replan_every: int = 1,
+        load: str = "oracle", execution: str = "fixed", tol: float = 0.01) -> dict:
+    """load: oracle (perfect net-load foresight) | forecast (7-day median per hour, like live).
+    execution: fixed (plan power as setpoint) | follow (windows + budget, follow the real load)."""
     if start_soc is None and rows[0].soc_pct is not None:
         soc = bat.capacity_kwh * rows[0].soc_pct / 100.0  # same start as the real battery
     else:
@@ -125,9 +162,14 @@ def run(rows: List[Row], bat: BatterySpec, cfg: PlannerConfig, start_soc: Option
     group = "day" if (rows[-1].ts - rows[0].ts).days <= 62 else "month"
     daily: dict = defaultdict(lambda: [0.0, 0.0, 0.0])  # baseline, recorded, powerplanner (incl. wear)
     tracker = StoredCostTracker.with_initial(bat.eta_rt, soc - bat.e_min, sum(r.p_imp for r in rows) / len(rows))
+    fc = Forecaster(rows) if load == "forecast" else None
     sim_cost = sim_wear = sim_dis = sim_ch = 0.0
+    batt_to_grid = grid_to_batt_unplanned = 0.0
+    switches = 0
+    prev_dir = 0
     log = []
     p = None
+    wins: list = []
     pos = 0
     for i, r in enumerate(rows):
         contiguous = i > 0 and r.ts - rows[i - 1].ts == QUARTER
@@ -137,27 +179,43 @@ def run(rows: List[Row], bat: BatterySpec, cfg: PlannerConfig, start_soc: Option
             for j in range(i, len(rows)):  # contiguous quarters only (price gaps split horizons)
                 if rows[j].ts >= until or (j > i and rows[j].ts - rows[j - 1].ts != QUARTER):
                     break
-                horizon.append(interval(rows[j]))
+                horizon.append(fc.interval(rows[j], r.ts) if fc else interval(rows[j]))
             p, pos = plan(horizon, bat, soc, cfg), 0
+            plan_horizon = horizon
+            wins = windows(p, horizon, bat, cfg.min_margin_eur_per_kwh, tol) if execution == "follow" else []
         q = p.quarters[pos]
+        if execution == "follow":
+            d = dispatch_for(p, wins, pos, bat, plan_horizon)
+            ac_in, ac_out = execute_quarter(d, r.net_load, soc, bat)
+            mode = d.mode.value + ("~" if d.follow else "")
+        else:
+            ac_in, ac_out = execute_fixed(q.power_w, soc, bat)
+            mode = q.mode.value
         pos += 1
-        ac_out = max(q.power_w, 0.0) / 4000.0
-        ac_in = max(-q.power_w, 0.0) / 4000.0
-        sim_cost += grid_cost(r.p_imp, r.p_exp, q.grid_kwh)
+        grid = r.net_load + ac_in - ac_out
+        batt_to_grid += max(0.0, ac_out - max(r.net_load, 0.0))
+        if q.mode.value == "ABSORB_PV" or (execution == "follow" and d.follow and d.power_w < 0):
+            grid_to_batt_unplanned += max(0.0, ac_in - max(-r.net_load, 0.0))
+        direction = 1 if ac_out > 0.01 else (-1 if ac_in > 0.01 else 0)
+        if direction != 0 and direction != prev_dir:
+            switches += 1
+        prev_dir = direction
+        sim_cost += grid_cost(r.p_imp, r.p_exp, grid)
         sim_wear += bat.wear_eur_per_kwh * ac_out
-        d = daily[r.ts.astimezone(TZ).date() if group == "day" else r.ts.astimezone(TZ).strftime("%Y-%m")]
-        d[0] += grid_cost(r.p_imp, r.p_exp, r.net_load)
-        d[1] += r.p_imp * r.imp - r.p_exp * r.exp + bat.wear_eur_per_kwh * r.dis
-        d[2] += grid_cost(r.p_imp, r.p_exp, q.grid_kwh) + bat.wear_eur_per_kwh * ac_out
+        d_ = daily[r.ts.astimezone(TZ).date() if group == "day" else r.ts.astimezone(TZ).strftime("%Y-%m")]
+        d_[0] += grid_cost(r.p_imp, r.p_exp, r.net_load)
+        d_[1] += r.p_imp * r.imp - r.p_exp * r.exp + bat.wear_eur_per_kwh * r.dis
+        d_[2] += grid_cost(r.p_imp, r.p_exp, grid) + bat.wear_eur_per_kwh * ac_out
         sim_dis += ac_out
         sim_ch += ac_in
         pv_part = min(ac_in, max(-r.net_load, 0.0))
         tracker.charge(pv_part, r.p_exp)
         tracker.charge(ac_in - pv_part, r.p_imp)
         tracker.discharge(ac_out)
-        soc = q.soc_end_kwh
+        soc = min(max(soc + ac_in * bat.eta_c - ac_out / bat.eta_d, bat.e_min), bat.e_max)
         log.append({"ts": r.ts.isoformat(), "p_imp": r.p_imp, "net_load_kwh": round(r.net_load, 4),
-                    "mode": q.mode.value, "power_w": round(q.power_w), "soc_kwh": round(soc, 3),
+                    "mode": mode, "power_w": round((ac_out - ac_in) * 4000), "plan_w": round(q.power_w),
+                    "soc_kwh": round(soc, 3),
                     "reason": q.reason, "stored_value_ct": round(q.stored_value_eur_per_kwh * 100, 2),
                     "stored_cost_ct": round(tracker.eur_per_deliverable_kwh * 100, 2),
                     "horizon_q": len(p.quarters), "explanation": q.explanation})
@@ -187,7 +245,8 @@ def run(rows: List[Row], bat: BatterySpec, cfg: PlannerConfig, start_soc: Option
         rec_avg_ch=(sum(r.ch * r.p_imp for r in rows) / rec_ch) if rec_ch else 0,
         rec_avg_dis=(sum(r.dis * r.p_imp for r in rows) / rec_dis) if rec_dis else 0,
         sim_cost=sim_cost, sim_wear=sim_wear, sim_ch=sim_ch, sim_dis=sim_dis, sim_dsoc=sim_dsoc,
-        stored_cost=tracker.eur_per_deliverable_kwh, soc_known=soc_known, start_soc_kwh=soc0,
+        stored_cost=tracker.eur_per_deliverable_kwh, batt_to_grid=batt_to_grid,
+        grid_to_batt_unplanned=grid_to_batt_unplanned, switches=switches, load=load, execution=execution, tol=tol, soc_known=soc_known, start_soc_kwh=soc0,
         implied_eta=implied_eta_rt(rec_ch, rec_dis, rec_dsoc) if soc_known else None,
         daily=dict(daily), group=group,
     )
@@ -217,7 +276,11 @@ def report(res: dict, bat: BatterySpec, cfg: PlannerConfig) -> str:
               f"; avg charge {res['rec_avg_ch'] * 100:.1f} ct, avg discharge {res['rec_avg_dis'] * 100:.1f} ct, "
               f"{res['rec_both']} quarters with charge+discharge"),
         block("powerplanner", res["sim_cost"], res["sim_wear"], res["sim_dsoc"], res["sim_ch"], res["sim_dis"],
-              f"; stored_cost at end {res['stored_cost'] * 100:.1f} ct/kWh"),
+              f"; stored_cost at end {res['stored_cost'] * 100:.1f} ct/kWh\n"
+              f"{'':<14} load {res['load']}, execution {res['execution']}"
+              + (f" (window tol {res['tol'] * 100:.1f} ct)" if res['execution'] == 'follow' else "")
+              + f": battery->grid {res['batt_to_grid']:.2f} kWh, grid->battery in PV mode "
+              f"{res['grid_to_batt_unplanned']:.2f} kWh, {res['switches']} switches"),
     ]
     if res["implied_eta"]:
         lines.append(f"{'':<14} implied round-trip efficiency from energy and SOC: {res['implied_eta']:.3f} "
@@ -231,7 +294,8 @@ def report(res: dict, bat: BatterySpec, cfg: PlannerConfig) -> str:
                 f"Recorded SOC change implied at eta_rt {bat.eta_rt} (no SOC in data).")
     lines += [
         "",
-        "Caveats: powerplanner uses perfect net-load foresight (MVP oracle). " + soc_note,
+        ("Caveats: powerplanner uses perfect net-load foresight (oracle). " if res["load"] == "oracle" else
+         "Load: planned on a 7-day median forecast, executed against the real load. ") + soc_note,
         "Adjusted = gain + SOC change valued at mean price x eta_d. Import/export within a quarter are",
         "netted for no-battery and powerplanner, not for recorded (real registers). Hourly-statistics",
         "periods net battery charge/discharge within each hour.",
@@ -263,13 +327,19 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     ap.add_argument("--no-export-vat", action="store_true", help="nl2027: export credit without VAT")
     ap.add_argument("--export-fee", type=float, default=0.0, help="nl2027: feed-in cost EUR/kWh excl. VAT")
     ap.add_argument("--replan-every", type=int, default=1, help="re-plan every N quarters (4 for hourly data)")
+    ap.add_argument("--load", choices=["oracle", "forecast"], default="oracle",
+                    help="oracle: perfect net-load foresight; forecast: 7-day median per hour, like live")
+    ap.add_argument("--execution", choices=["fixed", "follow"], default="fixed",
+                    help="fixed: plan power as setpoint; follow: windows + budget, follow the real load")
+    ap.add_argument("--tol", type=float, default=0.01, help="window price tolerance EUR/kWh (follow)")
     a = ap.parse_args(argv)
     bat = BatterySpec(a.capacity, a.min_soc, a.max_soc, a.max_charge_w, a.max_discharge_w, a.eta, a.wear)
     cfg = PlannerConfig(min_margin_eur_per_kwh=a.min_margin)
     rows = read_rows(a.input, a.export_price, a.scenario, not a.no_export_vat, a.export_fee)
     print(f"Scenario: {a.scenario}" + (f" (export VAT {'off' if a.no_export_vat else 'on'}, "
                                         f"fee {a.export_fee * 100:.1f} ct)" if a.scenario == "nl2027" else ""))
-    print(report(run(rows, bat, cfg, a.start_soc, a.publish_hour, a.out, a.replan_every), bat, cfg))
+    print(report(run(rows, bat, cfg, a.start_soc, a.publish_hour, a.out, a.replan_every,
+                     a.load, a.execution, a.tol), bat, cfg))
 
 
 if __name__ == "__main__":

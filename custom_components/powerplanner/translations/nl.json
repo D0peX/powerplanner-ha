@@ -94,13 +94,15 @@
           "export_fee_ct": "Terugleverkosten per kWh (excl. btw)",
           "pv_p90_fraction": "Zon P90 als fractie van P50",
           "fallback_load_w": "Huisverbruik zonder historie",
-          "safe_mode": "Veilige modus bij ontbrekende data"
+          "safe_mode": "Veilige modus bij ontbrekende data",
+          "window_tol_ct": "Prijstolerantie van een venster"
         },
         "data_description": {
           "wear_ct": "Voorbeeld: EUR 1000 / (6000 cycli x 5,12 kWh x 0,9 x 0,92) = 4,0 ct. Een bovengrens als veroudering in jaren de accu eerder beëindigt.",
           "min_margin_ct": "Drempel per kWh na verlies en slijtage. Standaard 3 ct.",
           "purchase_fee_ct": "Hiermee wordt de marktprijs uit all-in prijzen teruggerekend; die bepaalt de terugleverprijs na het salderen. Controleer je factuur.",
-          "energy_tax_ct": "2026: 9,16 ct excl. btw. Aanpassen zodra het tarief voor 2027 bekend is."
+          "energy_tax_ct": "2026: 9,16 ct excl. btw. Aanpassen zodra het tarief voor 2027 bekend is.",
+          "window_tol_ct": "Kwartieren die zo dicht bij de geplande prijs liggen, horen bij een venster. Daarin volgt de accu het verbruik van het huis (geen teruglevering) tot het geplande laadniveau is bereikt. Standaard 1 ct."
         }
       }
     }
@@ -126,7 +128,11 @@
           "export_fee_ct": "Terugleverkosten per kWh (excl. btw)",
           "pv_p90_fraction": "Zon P90 als fractie van P50",
           "fallback_load_w": "Huisverbruik zonder historie",
-          "safe_mode": "Veilige modus bij ontbrekende data"
+          "safe_mode": "Veilige modus bij ontbrekende data",
+          "window_tol_ct": "Prijstolerantie van een venster"
+        },
+        "data_description": {
+          "window_tol_ct": "Kwartieren die zo dicht bij de geplande prijs liggen, horen bij een venster. Daarin volgt de accu het verbruik van het huis (geen teruglevering) tot het geplande laadniveau is bereikt. Standaard 1 ct."
         }
       }
     }
@@ -223,6 +229,9 @@
       },
       "plan": {
         "name": "Plan"
+      },
+      "setpoint": {
+        "name": "Stuurwaarde"
       }
     }
   }

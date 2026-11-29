@@ -94,13 +94,15 @@
           "export_fee_ct": "Feed-in cost per exported kWh (excl. VAT)",
           "pv_p90_fraction": "Solar P90 as fraction of P50",
           "fallback_load_w": "Household load without history",
-          "safe_mode": "Safe mode on missing data"
+          "safe_mode": "Safe mode on missing data",
+          "window_tol_ct": "Window price tolerance"
         },
         "data_description": {
           "wear_ct": "Example: EUR 1000 / (6000 cycles x 5.12 kWh x 0.9 x 0.92) = 4.0 ct. An upper bound if calendar ageing ends the battery first.",
           "min_margin_ct": "Hurdle per kWh after losses and wear. Default 3 ct.",
           "purchase_fee_ct": "Used to recover the market price from all-in prices, which sets the export price after netting ends. Check your invoice.",
-          "energy_tax_ct": "2026: 9.16 ct excl. VAT. Update when the 2027 rate is known."
+          "energy_tax_ct": "2026: 9.16 ct excl. VAT. Update when the 2027 rate is known.",
+          "window_tol_ct": "Quarters this close in price to the planned ones join a window, in which the battery follows the household load (no export) until the planned SOC is reached. Default 1 ct."
         }
       }
     }
@@ -126,20 +128,35 @@
           "export_fee_ct": "Feed-in cost per exported kWh (excl. VAT)",
           "pv_p90_fraction": "Solar P90 as fraction of P50",
           "fallback_load_w": "Household load without history",
-          "safe_mode": "Safe mode on missing data"
+          "safe_mode": "Safe mode on missing data",
+          "window_tol_ct": "Window price tolerance"
+        },
+        "data_description": {
+          "window_tol_ct": "Quarters this close in price to the planned ones join a window, in which the battery follows the household load (no export) until the planned SOC is reached. Default 1 ct."
         }
       }
     }
   },
   "selector": {
     "price_source": {
-      "options": {"tibber_action": "Tibber (action tibber.get_prices)", "sensor_attributes": "Sensor with price attributes (e.g. Nord Pool)"}
+      "options": {
+        "tibber_action": "Tibber (action tibber.get_prices)",
+        "sensor_attributes": "Sensor with price attributes (e.g. Nord Pool)"
+      }
     },
     "meter_preset": {
-      "options": {"dsmr": "DSMR smart meter (detected)", "manual": "Manual entity selection", "none": "None"}
+      "options": {
+        "dsmr": "DSMR smart meter (detected)",
+        "manual": "Manual entity selection",
+        "none": "None"
+      }
     },
     "solar_preset": {
-      "options": {"forecast_solar": "Forecast.Solar (detected)", "manual": "Manual entity selection", "none": "None"}
+      "options": {
+        "forecast_solar": "Forecast.Solar (detected)",
+        "manual": "Manual entity selection",
+        "none": "None"
+      }
     },
     "tariff_mode": {
       "options": {
@@ -150,31 +167,72 @@
       }
     },
     "prices_are": {
-      "options": {"all_in": "All-in (incl. fees, tax, VAT)", "market": "Market price (add tariff components)"}
+      "options": {
+        "all_in": "All-in (incl. fees, tax, VAT)",
+        "market": "Market price (add tariff components)"
+      }
     },
     "safe_mode": {
-      "options": {"IDLE": "Idle", "SELF_CONSUME": "Self-consume"}
+      "options": {
+        "IDLE": "Idle",
+        "SELF_CONSUME": "Self-consume"
+      }
     }
   },
   "entity": {
     "sensor": {
       "mode": {
         "name": "Mode",
-        "state": {"IDLE": "Idle", "SELF_CONSUME": "Self-consume", "ABSORB_PV": "Absorb PV", "CHARGE_GRID": "Charge from grid", "DISCHARGE": "Discharge"}
+        "state": {
+          "IDLE": "Idle",
+          "SELF_CONSUME": "Self-consume",
+          "ABSORB_PV": "Absorb PV",
+          "CHARGE_GRID": "Charge from grid",
+          "DISCHARGE": "Discharge"
+        }
       },
-      "planned_power": {"name": "Planned power"},
-      "reason": {"name": "Reason"},
-      "explanation": {"name": "Explanation"},
-      "margin_now": {"name": "Margin now"},
-      "stored_value": {"name": "Stored value"},
-      "stored_cost": {"name": "Stored cost"},
-      "terminal_value": {"name": "Terminal value"},
-      "expected_savings": {"name": "Expected savings"},
-      "efficiency": {"name": "Efficiency"},
-      "horizon_end": {"name": "Horizon end"},
-      "pv_forecast_horizon": {"name": "PV forecast horizon"},
-      "shadow_agreement": {"name": "Shadow agreement"},
-      "plan": {"name": "Plan"}
+      "planned_power": {
+        "name": "Planned power"
+      },
+      "reason": {
+        "name": "Reason"
+      },
+      "explanation": {
+        "name": "Explanation"
+      },
+      "margin_now": {
+        "name": "Margin now"
+      },
+      "stored_value": {
+        "name": "Stored value"
+      },
+      "stored_cost": {
+        "name": "Stored cost"
+      },
+      "terminal_value": {
+        "name": "Terminal value"
+      },
+      "expected_savings": {
+        "name": "Expected savings"
+      },
+      "efficiency": {
+        "name": "Efficiency"
+      },
+      "horizon_end": {
+        "name": "Horizon end"
+      },
+      "pv_forecast_horizon": {
+        "name": "PV forecast horizon"
+      },
+      "shadow_agreement": {
+        "name": "Shadow agreement"
+      },
+      "plan": {
+        "name": "Plan"
+      },
+      "setpoint": {
+        "name": "Setpoint"
+      }
     }
   }
 }

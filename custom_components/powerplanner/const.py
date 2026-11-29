@@ -57,6 +57,7 @@ CONF_SOLAR_TOMORROW = "solar_tomorrow_entity"
 CONF_SOLAR_PEAK_TODAY = "solar_peak_today_entity"
 CONF_SOLAR_PEAK_TOMORROW = "solar_peak_tomorrow_entity"
 CONF_PV_P90_FRACTION = "pv_p90_fraction"
+CONF_WINDOW_TOL_CT = "window_tol_ct"     # price tolerance that widens a window (follow the load)
 
 # Economics / planner knobs (CLAUDE.md section 9)
 CONF_ETA_RT = "eta_rt"
@@ -92,6 +93,7 @@ DEFAULTS = {
     CONF_MIN_MARGIN_CT: 3.0,
     CONF_FALLBACK_LOAD_W: 500.0,
     CONF_SAFE_MODE: "IDLE",
+    CONF_WINDOW_TOL_CT: 1.0,
 }
 
 # Keys holding entity ids: redacted in diagnostics (ids can contain an address).
@@ -109,3 +111,7 @@ PRICE_RETRY_MINUTES = 10
 PROFILE_REFRESH_HOURS = 6
 PROFILE_DAYS = 7
 VALUE_MAX_AGE_MINUTES = 15  # keep a last valid sensor value through short `unavailable` blips
+
+# Load follower (shadow: computed and published, never written to a device).
+SIGNAL_SETPOINT = f"{DOMAIN}_setpoint"
+FOLLOW_MIN_INTERVAL_S = 5  # at most one setpoint evaluation per 5 s

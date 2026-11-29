@@ -227,3 +227,32 @@ async def test_unload(hass: HomeAssistant, amsterdam) -> None:
     _marstek_states(hass, "m1")
     entry = await _setup(hass)
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_shadow_setpoint_follows_load(hass: HomeAssistant, amsterdam) -> None:
+    """In a discharge window the shadow follower covers the load, capped, and never exports."""
+    from custom_components.powerplanner.core.dispatch import Dispatch
+    from custom_components.powerplanner.core.models import Mode
+
+    _register_tibber(hass)
+    _marstek_states(hass, "m1")
+    _other_states(hass)
+    entry = await _setup(hass, grid_import_power_entity=f"{DSMR}_power_consumption",
+                         grid_export_power_entity=f"{DSMR}_power_production")
+    coord = entry.runtime_data
+    assert hass.states.get("sensor.powerplanner_setpoint") is not None
+    assert "windows" in hass.states.get("sensor.powerplanner_plan").attributes
+    coord.data.dispatch = Dispatch(Mode.DISCHARGE, True, 1000, coord.data.soc_kwh - 1.0)
+    coord.update_setpoint()
+    await hass.async_block_till_done()
+    sp = hass.states.get("sensor.powerplanner_setpoint")
+    assert float(sp.state) == 1000  # 1200 W load, capped at 1000 W
+    assert sp.attributes["reason"] == "follow_load" and sp.attributes["net_load_w"] == 1200
+    # load drops: battery gives 1000 W, meter shows 700 W export -> net load 300 W
+    hass.states.async_set(f"{DSMR}_power_consumption", "0.0", {"unit_of_measurement": "kW"})
+    hass.states.async_set(f"{DSMR}_power_production", "0.7", {"unit_of_measurement": "kW"})
+    b = marstek_battery("m1")
+    hass.states.async_set(b["power"], "1000", {"unit_of_measurement": "W", "device_class": "power"})
+    coord.update_setpoint()
+    await hass.async_block_till_done()
+    assert float(hass.states.get("sensor.powerplanner_setpoint").state) == 275

@@ -15,7 +15,8 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import PowerplannerConfigEntry
-from .const import DOMAIN
+from .const import DOMAIN, SIGNAL_SETPOINT
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from .coordinator import PlannerState, PowerplannerCoordinator
 from .core.summary import quarter_rows, segments
 
@@ -39,16 +40,20 @@ def _current_attrs(s: PlannerState) -> dict[str, Any]:
         "margin_ct": s.margin_now_ct,
         "soc_kwh": s.soc_kwh,
         "expected_soc_end_kwh": None if c is None else round(c.soc_end_kwh, 3),
+        "plan_mode": s.plan_mode,
+        "follow_load": None if s.dispatch is None else s.dispatch.follow,
+        "window": None if s.dispatch is None or s.dispatch.window is None else s.dispatch.window.to_dict(),
         "warnings": s.warnings,
     }
 
 
 def _plan_attrs(s: PlannerState) -> dict[str, Any]:
     if s.plan is None:
-        return {"quarters": [], "segments": [], "partial_horizon": None, "warnings": s.warnings}
+        return {"quarters": [], "segments": [], "windows": [], "partial_horizon": None, "warnings": s.warnings}
     return {
         "quarters": quarter_rows(s.plan, s.intervals),
         "segments": [g.to_dict() for g in segments(s.plan, s.intervals)],
+        "windows": [w.to_dict() for w in s.windows],
         "partial_horizon": s.plan.partial_horizon,
         "horizon_end": s.horizon_end.isoformat() if s.horizon_end else None,
         "total_cost_eur": round(s.plan.total_cost_eur, 3),
@@ -133,7 +138,7 @@ class PlanSensor(CoordinatorEntity[PowerplannerCoordinator], SensorEntity):
 
     _attr_has_entity_name = True
     _attr_translation_key = "plan"
-    _unrecorded_attributes = frozenset({"quarters", "segments", "battery", "warnings"})
+    _unrecorded_attributes = frozenset({"quarters", "segments", "windows", "battery", "warnings"})
 
     def __init__(self, coordinator: PowerplannerCoordinator, device: DeviceInfo) -> None:
         super().__init__(coordinator)
@@ -178,7 +183,38 @@ async def async_setup_entry(hass: HomeAssistant, entry: PowerplannerConfigEntry,
     coordinator = entry.runtime_data
     device = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Powerplanner",
                         manufacturer="powerplanner-ha", entry_type=DeviceEntryType.SERVICE,
-                        sw_version="0.2.1")
+                        sw_version="0.3.0")
     entities: list[SensorEntity] = [PPSensor(coordinator, d, device) for d in SENSORS]
     entities.append(PlanSensor(coordinator, device))
+    entities.append(SetpointSensor(coordinator, device))
     async_add_entities(entities)
+
+
+class SetpointSensor(CoordinatorEntity[PowerplannerCoordinator], SensorEntity):
+    """Shadow load follower: the setpoint the battery would get now (never sent in shadow mode)."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "setpoint"
+    _attr_device_class = SensorDeviceClass.POWER
+    _attr_native_unit_of_measurement = UnitOfPower.WATT
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, coordinator: PowerplannerCoordinator, device: DeviceInfo) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.config_entry.entry_id}_setpoint"
+        self.entity_id = f"sensor.{DOMAIN}_setpoint"
+        self._attr_device_info = device
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(async_dispatcher_connect(
+            self.hass, f"{SIGNAL_SETPOINT}_{self.coordinator.config_entry.entry_id}", self.async_write_ha_state))
+
+    @property
+    def native_value(self) -> float | None:
+        return self.coordinator.setpoint.get("watts")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {k: v for k, v in self.coordinator.setpoint.items() if k != "watts"} | {
+            "operating_mode": self.coordinator.data.operating_mode if self.coordinator.data else None}

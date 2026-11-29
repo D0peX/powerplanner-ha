@@ -543,6 +543,32 @@ Markdown table. Live 29 Nov: discharge planned in scattered single quarters 16:4
 (922/553 W), `margin_ct` negative on discharge quarters (it is the best round trip through
 the quarter, not the value of discharging stored energy): confusing on a dashboard, revisit.
 
+v0.3 (29 Nov 2026): **plan -> windows -> load follower** (maintainer's proposal). The DP plans
+energy per quarter on a forecast; execution as a fixed power per quarter exports when the real
+load is lower and scatters single quarters on price plateaus. `core/dispatch.py` turns the plan
+into windows: planned discharge quarters plus neighbours within `window_tol_ct` (default 1 ct)
+of the cheapest planned one (and still worth more than keeping the energy), with a SOC floor =
+planned SOC after the window; same for PV absorb windows (ceiling). Idle quarters absorb
+unforecast PV surplus when `p_exp < stored_value x eta_rt` (capacity kept free if negative export
+prices lie ahead). `core/follow.py` (LoadFollower) computes the setpoint from live P1 + battery
+power: cover the load up to the cap, never export battery energy, never grid-charge in follow
+mode, bias 25 W, deadband 50 W, stop at floor/ceiling. Shadow: `sensor.powerplanner_setpoint`,
+nothing is written. Backtest `--load forecast --execution follow` (2027 rules, Jan-Oct 2026,
+hourly data, eta 0.85; results in the maintainer's answer of 29 Nov): see table below.
+
+| 2027, Jan-Oct | fixed power | windows + follow | + opportunistic PV absorb |
+|---|---|---|---|
+| oracle load | EUR 196.3 | EUR 202.2 | EUR 202.3 |
+| forecast load (7-day median, no PV forecast) | EUR 137.6 (87 kWh battery->grid) | EUR 149.8 | **EUR 182.3** |
+
+2026 rules (netting), forecast load: fixed EUR 88.8, follow + absorb EUR 90.6. Nov 2026 (17.6 d,
+winter): EUR 3.67 vs 3.68, but fixed pushed 1.35 kWh battery energy to the grid, follow 0.
+Window tolerance 0.5 / 1 / 2 ct: EUR 149.9 / 149.8 / 149.3 (insensitive; 1 ct kept).
+Without a PV forecast the fixed plan misses most PV; opportunistic absorb recovers ~EUR 33 of
+the ~EUR 59 forecast gap. Remaining gap to oracle ~EUR 20: forecast quality (roadmap 4).
+Quarter data cannot show within-quarter effects (heat-pump cycling while discharging at fixed
+power exports for minutes); raw P1 history is needed for that.
+
 Known gaps (next steps):
 - Load profile is net load (PV of past days included), PV forecast is subtracted again:
   underestimates daytime load on sunny days. Planned discharge shows ~922 W instead of 1000 W
