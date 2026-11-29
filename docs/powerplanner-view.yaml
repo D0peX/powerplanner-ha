@@ -1,0 +1,239 @@
+# Powerplanner dashboard view. Needs apexcharts-card (HACS) for the two charts.
+# Add to an existing dashboard: Edit dashboard > + (add view) > three dots > Edit in YAML,
+# paste this whole file. New dashboard: Raw configuration editor, paste under `views:`
+# (indent by two spaces and prefix with "- "). Only sensor.powerplanner_* entities are used.
+title: Powerplanner
+path: powerplanner
+icon: mdi:home-battery
+type: sections
+max_columns: 4
+sections:
+  # ------------------------------------------------------------------ now
+  - type: grid
+    column_span: 4
+    cards:
+      - type: heading
+        heading: Now
+        heading_style: title
+        badges:
+          - type: entity
+            entity: sensor.powerplanner_reason
+            show_state: true
+            color: primary
+      - type: tile
+        entity: sensor.powerplanner_mode
+        grid_options: {columns: 3}
+      - type: tile
+        entity: sensor.powerplanner_planned_power
+        grid_options: {columns: 3}
+      - type: tile
+        entity: sensor.powerplanner_stored_value
+        grid_options: {columns: 3}
+      - type: tile
+        entity: sensor.powerplanner_expected_savings
+        grid_options: {columns: 3}
+      - type: markdown
+        grid_options: {columns: full}
+        content: >-
+          {% set b = state_attr('sensor.powerplanner_plan', 'battery') or {} %}
+          **{{ states('sensor.powerplanner_explanation') }}**
+          {%- if b %}<br>Battery {{ b.soc_pct }} % of {{ b.capacity_kwh }} kWh,
+          limits {{ b.max_charge_w | int }} W charge / {{ b.max_discharge_w | int }} W discharge.{% endif %}
+          {%- for w in state_attr('sensor.powerplanner_plan', 'warnings') or [] %}<br>⚠️ {{ w }}{% endfor %}
+
+  # ------------------------------------------------------------------ prices
+  - type: grid
+    column_span: 4
+    cards:
+      - type: heading
+        heading: Prices and decisions
+      - type: markdown
+        grid_options: {columns: full}
+        text_only: true
+        content: >-
+          The battery discharges where the price rises above the value of a stored kWh by more
+          than wear ({{ state_attr('sensor.powerplanner_efficiency', 'wear_ct_per_kwh') }} ct),
+          and charges where price / efficiency falls below it. Close together means: not worth
+          the losses, do nothing.
+      - type: custom:apexcharts-card
+        grid_options: {columns: full}
+        graph_span: 34h
+        span:
+          start: hour
+        now:
+          show: true
+          label: now
+        header:
+          show: false
+        apex_config:
+          chart: {height: 340}
+          legend: {show: true, position: top}
+          tooltip: {shared: true, x: {format: "ddd HH:mm"}}
+          plotOptions: {bar: {columnWidth: "90%"}}
+        yaxis:
+          - id: ct
+            decimals: 0
+            apex_config:
+              title: {text: ct/kWh}
+        series:
+          - entity: sensor.powerplanner_plan
+            name: Discharge at
+            yaxis_id: ct
+            type: column
+            color: "#2e9e5b"
+            data_generator: |
+              return (entity.attributes.quarters || []).map(q =>
+                [new Date(q.start).getTime(), q.power_w > 0 ? q.price_ct : null]);
+          - entity: sensor.powerplanner_plan
+            name: Charge at
+            yaxis_id: ct
+            type: column
+            color: "#e8892c"
+            data_generator: |
+              return (entity.attributes.quarters || []).map(q =>
+                [new Date(q.start).getTime(), q.power_w < 0 ? q.price_ct : null]);
+          - entity: sensor.powerplanner_plan
+            name: Import price
+            yaxis_id: ct
+            type: line
+            curve: stepline
+            stroke_width: 2
+            color: "#3b6fd6"
+            data_generator: |
+              return (entity.attributes.quarters || []).map(q => [new Date(q.start).getTime(), q.price_ct]);
+          - entity: sensor.powerplanner_plan
+            name: Value of a stored kWh
+            yaxis_id: ct
+            type: line
+            curve: stepline
+            stroke_width: 2
+            stroke_dash: 5
+            color: "#8a5cd1"
+            data_generator: |
+              return (entity.attributes.quarters || []).map(q => [new Date(q.start).getTime(), q.value_ct]);
+          - entity: sensor.powerplanner_plan
+            name: Export price
+            yaxis_id: ct
+            type: line
+            curve: stepline
+            stroke_width: 1
+            color: "#9aa0a6"
+            data_generator: |
+              return (entity.attributes.quarters || []).map(q => [new Date(q.start).getTime(), q.export_ct]);
+
+  # ------------------------------------------------------------------ battery
+  - type: grid
+    column_span: 4
+    cards:
+      - type: heading
+        heading: Battery plan
+      - type: custom:apexcharts-card
+        grid_options: {columns: full}
+        graph_span: 34h
+        span:
+          start: hour
+        now:
+          show: true
+          label: now
+        header:
+          show: false
+        apex_config:
+          chart: {height: 300}
+          legend: {show: true, position: top}
+          tooltip: {shared: true, x: {format: "ddd HH:mm"}}
+          plotOptions: {bar: {columnWidth: "90%"}}
+        yaxis:
+          - id: w
+            decimals: 0
+            apex_config:
+              title: {text: "W (+ discharge, - charge)"}
+          - id: soc
+            opposite: true
+            min: 0
+            max: 100
+            decimals: 0
+            apex_config:
+              title: {text: SOC %}
+        series:
+          - entity: sensor.powerplanner_plan
+            name: Battery power
+            yaxis_id: w
+            type: column
+            color: "#2e9e5b"
+            data_generator: |
+              return (entity.attributes.quarters || []).map(q => [new Date(q.start).getTime(), q.power_w]);
+          - entity: sensor.powerplanner_plan
+            name: Household net load
+            yaxis_id: w
+            type: line
+            curve: stepline
+            stroke_width: 1
+            color: "#9aa0a6"
+            data_generator: |
+              return (entity.attributes.quarters || []).map(q =>
+                [new Date(q.start).getTime(), q.net_load_kwh == null ? null : Math.round(q.net_load_kwh * 4000)]);
+          - entity: sensor.powerplanner_plan
+            name: SOC (expected)
+            yaxis_id: soc
+            type: line
+            curve: straight
+            stroke_width: 2
+            color: "#3b6fd6"
+            data_generator: |
+              const cap = (entity.attributes.battery || {}).capacity_kwh || 1;
+              return (entity.attributes.quarters || []).map(q =>
+                [new Date(q.start).getTime() + 15 * 60 * 1000, Math.round(q.soc_end_kwh / cap * 1000) / 10]);
+
+  # ------------------------------------------------------------------ blocks
+  - type: grid
+    column_span: 3
+    cards:
+      - type: heading
+        heading: Plan in blocks
+      - type: markdown
+        grid_options: {columns: full}
+        content: |
+          | When | What | Price ct | Battery | Why |
+          |---|---|---|---|---|
+          {%- for g in state_attr('sensor.powerplanner_plan', 'segments') or [] %}
+          | {{ as_timestamp(g.start) | timestamp_custom('%a %H:%M') }}-{{ as_timestamp(g.end) | timestamp_custom('%H:%M') }} | {{ g.mode }} | {{ g.min_price_ct }}{% if g.max_price_ct != g.min_price_ct %}-{{ g.max_price_ct }}{% endif %} | {{ '%+.2f kWh' | format(g.battery_kwh) if g.battery_kwh | abs >= 0.005 else '-' }} | {{ g.explanation }} |
+          {%- endfor %}
+
+          Battery: + = discharged, - = charged (AC). The reason shown is that of the first
+          quarter of a block.
+
+  # ------------------------------------------------------------------ economics
+  - type: grid
+    column_span: 1
+    cards:
+      - type: heading
+        heading: Economics
+      - type: tile
+        entity: sensor.powerplanner_margin_now
+        grid_options: {columns: full}
+      - type: tile
+        entity: sensor.powerplanner_stored_cost
+        grid_options: {columns: full}
+      - type: tile
+        entity: sensor.powerplanner_terminal_value
+        grid_options: {columns: full}
+      - type: tile
+        entity: sensor.powerplanner_efficiency
+        grid_options: {columns: full}
+      - type: tile
+        entity: sensor.powerplanner_pv_forecast_horizon
+        grid_options: {columns: full}
+      - type: tile
+        entity: sensor.powerplanner_horizon_end
+        grid_options: {columns: full}
+      - type: tile
+        entity: sensor.powerplanner_shadow_agreement
+        grid_options: {columns: full}
+      - type: markdown
+        grid_options: {columns: full}
+        text_only: true
+        content: >-
+          Stored cost is what the energy in the battery cost (sunk, explanation only).
+          Stored value is what it is worth from now on; decisions use that.
+          {% if state_attr('sensor.powerplanner_horizon_end', 'partial_horizon') %}
+          Tomorrow's prices are not published yet (they come at 15:00), so the horizon is partial.{% endif %}

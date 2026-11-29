@@ -1,5 +1,13 @@
 # Dashboard: see what the planner decided and why
 
+**Complete view:** [powerplanner-view.yaml](powerplanner-view.yaml) is a full dashboard view
+(sections layout): current state, a price chart that marks where the battery charges and
+discharges, a battery chart (power, net load, SOC), the plan in blocks, and the economics.
+Needs [apexcharts-card](https://github.com/RomRider/apexcharts-card) from HACS.
+Existing dashboard: *Edit dashboard* > *+* (add view) > three dots > *Edit in YAML*, paste the
+file. New dashboard: create it, open the *Raw configuration editor* and put the file under
+`views:` as a list item. The single cards below are the minimal version.
+
 `sensor.powerplanner_plan` carries the whole plan in two attributes (not recorded):
 
 - `quarters`: one row per quarter: `start`, `mode`, `power_w` (+ = discharge, - = charge),

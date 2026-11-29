@@ -78,8 +78,8 @@ load foresight, and the 2027 energy tax is not yet known.
 | `sensor.powerplanner_plan` | Every planned quarter, in the attributes |
 | `sensor.powerplanner_shadow_agreement` | How often the battery's actual direction matched the plan |
 
-A ready-made chart (price, stored value, battery power, SOC) and a plan-in-blocks table are in
-[docs/dashboard.md](docs/dashboard.md). The planner re-plans every quarter.
+A complete dashboard view (charts, plan in blocks, economics) to paste into any dashboard is in
+[docs/powerplanner-view.yaml](docs/powerplanner-view.yaml); see [docs/dashboard.md](docs/dashboard.md). The planner re-plans every quarter.
 
 ## Status
 
