@@ -8,7 +8,8 @@ from typing import Any
 
 from homeassistant.components.sensor import (SensorDeviceClass, SensorEntity,
                                              SensorEntityDescription, SensorStateClass)
-from homeassistant.const import PERCENTAGE, UnitOfEnergy, UnitOfPower
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfEnergy, UnitOfPower
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -81,7 +82,7 @@ SENSORS: tuple[PPSensorDescription, ...] = (
         key="explanation", translation_key="explanation",
         value_fn=lambda s: (s.explanation or "")[:MAX_STATE_LEN]),
     PPSensorDescription(
-        key="margin_now", translation_key="margin_now", native_unit_of_measurement=CT_KWH,
+        key="margin_now", translation_key="margin_now", entity_category=EntityCategory.DIAGNOSTIC, native_unit_of_measurement=CT_KWH,
         state_class=SensorStateClass.MEASUREMENT, suggested_display_precision=1,
         value_fn=lambda s: s.margin_now_ct),
     PPSensorDescription(
@@ -89,12 +90,12 @@ SENSORS: tuple[PPSensorDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT, suggested_display_precision=1,
         value_fn=lambda s: s.stored_value_ct),
     PPSensorDescription(
-        key="stored_cost", translation_key="stored_cost", native_unit_of_measurement=CT_KWH,
+        key="stored_cost", translation_key="stored_cost", entity_category=EntityCategory.DIAGNOSTIC, native_unit_of_measurement=CT_KWH,
         state_class=SensorStateClass.MEASUREMENT, suggested_display_precision=1,
         value_fn=lambda s: s.stored_cost_ct,
         attrs_fn=lambda s: {"note": "sunk cost, explanation only; decisions use stored_value"}),
     PPSensorDescription(
-        key="terminal_value", translation_key="terminal_value", native_unit_of_measurement=CT_KWH,
+        key="terminal_value", translation_key="terminal_value", entity_category=EntityCategory.DIAGNOSTIC, native_unit_of_measurement=CT_KWH,
         state_class=SensorStateClass.MEASUREMENT, suggested_display_precision=1,
         value_fn=lambda s: s.terminal_value_ct),
     PPSensorDescription(
@@ -104,7 +105,7 @@ SENSORS: tuple[PPSensorDescription, ...] = (
         attrs_fn=lambda s: {"horizon_end": s.horizon_end.isoformat() if s.horizon_end else None,
                             "vs": "same horizon without battery, incl. wear"}),
     PPSensorDescription(
-        key="efficiency", translation_key="efficiency", native_unit_of_measurement=PERCENTAGE,
+        key="efficiency", translation_key="efficiency", entity_category=EntityCategory.DIAGNOSTIC, native_unit_of_measurement=PERCENTAGE,
         suggested_display_precision=1,
         value_fn=lambda s: None if s.eta_rt is None else round(s.eta_rt * 100, 1),
         attrs_fn=lambda s: {
@@ -112,12 +113,12 @@ SENSORS: tuple[PPSensorDescription, ...] = (
             else round(s.eta_measured_uncorrected * 100, 1),
             "wear_ct_per_kwh": s.wear_ct, "min_margin_ct_per_kwh": s.min_margin_ct}),
     PPSensorDescription(
-        key="horizon_end", translation_key="horizon_end", device_class=SensorDeviceClass.TIMESTAMP,
+        key="horizon_end", translation_key="horizon_end", entity_category=EntityCategory.DIAGNOSTIC, device_class=SensorDeviceClass.TIMESTAMP,
         value_fn=lambda s: s.horizon_end,
         attrs_fn=lambda s: {"prices_until": s.prices_until.isoformat() if s.prices_until else None,
                             "partial_horizon": None if s.plan is None else s.plan.partial_horizon}),
     PPSensorDescription(
-        key="pv_forecast_horizon", translation_key="pv_forecast_horizon",
+        key="pv_forecast_horizon", translation_key="pv_forecast_horizon", entity_category=EntityCategory.DIAGNOSTIC,
         device_class=SensorDeviceClass.ENERGY, native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
         suggested_display_precision=2,
         value_fn=lambda s: s.pv_p50_horizon_kwh,
@@ -125,7 +126,7 @@ SENSORS: tuple[PPSensorDescription, ...] = (
                             "tomorrow_kwh": s.pv_tomorrow_kwh,
                             "note": "rule of thumb: forecast totals spread by sun elevation"}),
     PPSensorDescription(
-        key="shadow_agreement", translation_key="shadow_agreement", native_unit_of_measurement=PERCENTAGE,
+        key="shadow_agreement", translation_key="shadow_agreement", entity_category=EntityCategory.DIAGNOSTIC, native_unit_of_measurement=PERCENTAGE,
         suggested_display_precision=0,
         value_fn=lambda s: None if s.shadow_summary.get("direction_agreement") is None
         else round(s.shadow_summary["direction_agreement"] * 100),
@@ -138,6 +139,7 @@ class PlanSensor(CoordinatorEntity[PowerplannerCoordinator], SensorEntity):
 
     _attr_has_entity_name = True
     _attr_translation_key = "plan"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
     _unrecorded_attributes = frozenset({"quarters", "segments", "windows", "battery", "warnings"})
 
     def __init__(self, coordinator: PowerplannerCoordinator, device: DeviceInfo) -> None:
@@ -178,15 +180,20 @@ class PPSensor(CoordinatorEntity[PowerplannerCoordinator], SensorEntity):
         return fn(self.coordinator.data) if fn else None
 
 
+def device_info(entry: ConfigEntry) -> DeviceInfo:
+    return DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Powerplanner",
+                      manufacturer="powerplanner-ha", entry_type=DeviceEntryType.SERVICE,
+                      sw_version="0.4.0")
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: PowerplannerConfigEntry,
                             async_add_entities: AddConfigEntryEntitiesCallback) -> None:
     coordinator = entry.runtime_data
-    device = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Powerplanner",
-                        manufacturer="powerplanner-ha", entry_type=DeviceEntryType.SERVICE,
-                        sw_version="0.3.0")
+    device = device_info(entry)
     entities: list[SensorEntity] = [PPSensor(coordinator, d, device) for d in SENSORS]
     entities.append(PlanSensor(coordinator, device))
     entities.append(SetpointSensor(coordinator, device))
+    entities.append(ControlSensor(coordinator, device))
     async_add_entities(entities)
 
 
@@ -218,3 +225,33 @@ class SetpointSensor(CoordinatorEntity[PowerplannerCoordinator], SensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         return {k: v for k, v in self.coordinator.setpoint.items() if k != "watts"} | {
             "operating_mode": self.coordinator.data.operating_mode if self.coordinator.data else None}
+
+
+class ControlSensor(CoordinatorEntity[PowerplannerCoordinator], SensorEntity):
+    """Who drives the battery: shadow, active, refused (with reason) or mismatch (read-back)."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "control"
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["shadow", "active", "refused", "mismatch"]
+
+    def __init__(self, coordinator: PowerplannerCoordinator, device: DeviceInfo) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.config_entry.entry_id}_control"
+        self.entity_id = f"sensor.{DOMAIN}_control"
+        self._attr_device_info = device
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(async_dispatcher_connect(
+            self.hass, f"{SIGNAL_SETPOINT}_{self.coordinator.config_entry.entry_id}", self.async_write_ha_state))
+
+    @property
+    def native_value(self) -> str:
+        if self.coordinator.cfg.get("operating_mode") != "active":
+            return "shadow"
+        return self.coordinator.control.get("state", "shadow")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {k: v for k, v in self.coordinator.control.items() if k != "state"}

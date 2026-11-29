@@ -80,7 +80,7 @@ async def _setup(hass: HomeAssistant, **overrides: Any) -> MockConfigEntry:
             "grid_import_counters": [f"{DSMR}_energy_consumption_tarif_1"],
             "solar_today_remaining_entity": "sensor.energy_production_today_remaining",
             "solar_tomorrow_entity": "sensor.energy_production_tomorrow", **overrides}
-    entry = MockConfigEntry(domain=DOMAIN, data=data, title="Powerplanner", version=2)
+    entry = MockConfigEntry(domain=DOMAIN, data=data, title="Powerplanner", version=3)
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
@@ -216,7 +216,9 @@ async def test_migration_v1_to_v2(hass: HomeAssistant, amsterdam) -> None:
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
-    assert entry.version == 2
+    assert entry.version == 3
+    assert entry.data["batteries"][0]["control"]["forcible"] == "select.marstek_m1_forcible_charge_discharge"
+    assert entry.data["batteries"][0]["max_charge_entity"] == "sensor.marstek_m1_max_charge_power_number"
     assert entry.data[CONF_BATTERIES][0]["capacity_entity"] == "sensor.marstek_m1_battery_total_energy"
     assert entry.data["tariff_mode"] == "nl_auto" and entry.data["prices_are"] == "all_in"
     assert "soc_entity" not in entry.data
@@ -238,7 +240,8 @@ async def test_shadow_setpoint_follows_load(hass: HomeAssistant, amsterdam) -> N
     _marstek_states(hass, "m1")
     _other_states(hass)
     entry = await _setup(hass, grid_import_power_entity=f"{DSMR}_power_consumption",
-                         grid_export_power_entity=f"{DSMR}_power_production")
+                         grid_export_power_entity=f"{DSMR}_power_production",
+                         controller_response="aggressive")
     coord = entry.runtime_data
     assert hass.states.get("sensor.powerplanner_setpoint") is not None
     assert "windows" in hass.states.get("sensor.powerplanner_plan").attributes
@@ -255,4 +258,97 @@ async def test_shadow_setpoint_follows_load(hass: HomeAssistant, amsterdam) -> N
     hass.states.async_set(b["power"], "1000", {"unit_of_measurement": "W", "device_class": "power"})
     coord.update_setpoint()
     await hass.async_block_till_done()
-    assert float(hass.states.get("sensor.powerplanner_setpoint").state) == 275
+    assert float(hass.states.get("sensor.powerplanner_setpoint").state) == 290  # aggressive: 10 W bias
+
+
+def _control_states(hass: HomeAssistant, unit: str = "m1", rs485: str = "21947") -> None:
+    c = marstek_battery(unit)["control"]
+    for k in ("rs485", "forcible", "charge_power", "discharge_power"):
+        hass.states.async_set(c[k], "unknown")
+    hass.states.async_set(c["rb_rs485"], rs485)
+    hass.states.async_set(c["rb_forcible"], "0")
+    hass.states.async_set(c["rb_charge_power"], "0", {"unit_of_measurement": "W"})
+    hass.states.async_set(c["rb_discharge_power"], "0", {"unit_of_measurement": "W"})
+
+
+@pytest.fixture
+def writes(monkeypatch) -> list:
+    from custom_components.powerplanner.connectors.marstek_control import MarstekController
+    calls: list = []
+
+    async def sel(self, entity_id, option):
+        calls.append((entity_id, option))
+
+    async def num(self, entity_id, value):
+        calls.append((entity_id, int(round(value))))
+    monkeypatch.setattr(MarstekController, "_select", sel)
+    monkeypatch.setattr(MarstekController, "_number", num)
+    return calls
+
+
+async def _active_setup(hass: HomeAssistant):
+    _register_tibber(hass)
+    _marstek_states(hass, "m1")
+    _control_states(hass)
+    _other_states(hass)
+    return await _setup(hass, grid_import_power_entity=f"{DSMR}_power_consumption",
+                        grid_export_power_entity=f"{DSMR}_power_production",
+                        controller_response="aggressive")
+
+
+async def test_active_mode_writes_discharge_to_marstek_and_stops_on_unload(hass, amsterdam, writes) -> None:
+    from custom_components.powerplanner.core.dispatch import Dispatch
+    from custom_components.powerplanner.core.models import Mode
+
+    entry = await _active_setup(hass)
+    coord = entry.runtime_data
+    assert hass.states.get("sensor.powerplanner_control").state == "shadow"
+    coord.data.dispatch = Dispatch(Mode.DISCHARGE, True, 1000, coord.data.soc_kwh - 1.0)
+    coord.update_setpoint()
+    await hass.async_block_till_done()
+    assert writes == [], "shadow mode never writes"
+
+    await hass.services.async_call("select", "select_option", {
+        "entity_id": "select.powerplanner_operating_mode", "option": "active"}, blocking=True)
+    await hass.async_block_till_done()
+    assert entry.state.name == "LOADED" and coord.cfg["operating_mode"] == "active"  # live, no reload
+    coord.data.dispatch = Dispatch(Mode.DISCHARGE, True, 1000, coord.data.soc_kwh - 1.0)
+    coord.update_setpoint()
+    await hass.async_block_till_done()
+    c = marstek_battery("m1")["control"]
+    assert (c["rs485"], "enable") in writes
+    assert (c["discharge_power"], 1000) in writes  # 1200 W load, capped at 1000 W
+    assert writes[-1] == (c["forcible"], "discharge")
+    assert hass.states.get("sensor.powerplanner_control").state == "active"
+
+    writes.clear()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert (c["forcible"], "stop") in writes, "unload leaves the battery idle, never a running forcible"
+
+
+async def test_active_mode_refused_while_other_ems_on(hass, amsterdam, writes) -> None:
+    hass.states.async_set("switch.omnibattery_control", "on")
+    entry = await _active_setup(hass)
+    await hass.services.async_call("select", "select_option", {
+        "entity_id": "select.powerplanner_operating_mode", "option": "active"}, blocking=True)
+    await hass.async_block_till_done()
+    entry.runtime_data.update_setpoint()
+    await hass.async_block_till_done()
+    st = hass.states.get("sensor.powerplanner_control")
+    assert st.state == "refused" and "omnibattery" in st.attributes["reason"]
+    assert writes == []
+
+
+async def test_config_entities_are_separate_from_sensors(hass, amsterdam) -> None:
+    from homeassistant.helpers import entity_registry as er
+    await _active_setup(hass)
+    reg = er.async_get(hass)
+    cat = lambda e: reg.async_get(e).entity_category  # noqa: E731
+    assert cat("select.powerplanner_operating_mode").value == "config"
+    assert cat("number.powerplanner_min_margin_ct").value == "config"
+    assert cat("sensor.powerplanner_terminal_value").value == "diagnostic"
+    assert cat("sensor.powerplanner_mode") is None
+    await hass.services.async_call("number", "set_value", {
+        "entity_id": "number.powerplanner_min_margin_ct", "value": 5}, blocking=True)
+    await hass.async_block_till_done()
+    assert float(hass.states.get("number.powerplanner_min_margin_ct").state) == 5

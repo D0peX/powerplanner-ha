@@ -569,6 +569,33 @@ the ~EUR 59 forecast gap. Remaining gap to oracle ~EUR 20: forecast quality (roa
 Quarter data cannot show within-quarter effects (heat-pump cycling while discharging at fixed
 power exports for minutes); raw P1 history is needed for that.
 
+v0.4 (29 Nov 2026), phase B started: **active control behind an explicit switch.**
+- Architecture: one global controller (`core/follow.py`, the P1 load follower) decides the
+  setpoint in W; a battery connector only translates W into device writes.
+  `connectors/marstek_control.py` (fonske package): RS485 control enable, forcible power
+  (42020/42021), forcible mode (42010 stop/charge/discharge). Several units: setpoint split in
+  proportion to each unit's limit. Every write is verified against the register read-back
+  sensors after 45 s (the package's selects/numbers are optimistic); mismatch -> re-send,
+  `sensor.powerplanner_control` = mismatch.
+- `select.powerplanner_operating_mode` shadow | active (default shadow). Active is refused
+  (with reason) if a unit lacks control entities or a foreign controller is on
+  (`switch.omnibattery*`, single writer). Back to shadow, integration unload and HA stop ->
+  forcible stop, power 0, RS485 control left enabled (battery idles; it does not fall back to
+  its own work mode, whose manual schedule is unverified). No plan / stale data -> safe mode
+  (IDLE = stop, SELF_CONSUME = follow both directions); meter unavailable -> 0 W.
+- `select.powerplanner_controller_response` aggressive | balanced | smooth: bias 10/25/50 W,
+  deadband 20/50/100 W, ramp 2500/800/300 W per step, EMA smoothing 1.0/0.6/0.3, evaluate every
+  2/5/15 s. Starting values; tune once the Marstek's response latency is measured.
+- Config entities (EntityCategory.CONFIG, live, no reload): operating mode, response,
+  min_margin, window tolerance, wear, eta_rt. Derived/internal values are DIAGNOSTIC (margin
+  now, stored cost, terminal value, efficiency, horizon end, PV forecast, shadow agreement,
+  plan). Main sensors: mode, setpoint, control, planned power, reason, explanation, stored
+  value, expected savings.
+- Power limits now come from the read-back sensors `sensor.marstek_<u>_max_(dis)charge_power_number`
+  (config entry v3 migrates).
+- Still unverified before relying on it: forcible-command expiry (watchdog) when HA crashes
+  hard (no stop event), device response latency, minimum write interval / flash wear.
+
 Known gaps (next steps):
 - Load profile is net load (PV of past days included), PV forecast is subtracted again:
   underestimates daytime load on sunny days. Planned discharge shows ~922 W instead of 1000 W

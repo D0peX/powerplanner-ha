@@ -48,3 +48,28 @@ def test_idle_and_fixed_charge():
     assert f.update(Dispatch(Mode.IDLE, False, 0, None), 500, 0, 3.0).watts == 0
     f2 = LoadFollower(BAT, FollowerConfig(max_step_w=5000))
     assert f2.update(Dispatch(Mode.CHARGE_GRID, False, -1200, 4.0), 500, 0, 3.0).watts == -1200
+
+
+def test_profiles_smooth_ignores_a_spike_more_than_aggressive():
+    from core.follow import response_profile
+    agg, smo = LoadFollower(BAT, response_profile("aggressive")), LoadFollower(BAT, response_profile("smooth"))
+    for f in (agg, smo):
+        f.update(DIS, 400, 0, 3.0)
+    a = agg.update(DIS, 2400, agg.last, 3.0).watts  # kettle: +2000 W
+    s = smo.update(DIS, 2400, smo.last, 3.0).watts
+    assert a == 1000 and s < 700
+
+
+def test_split_setpoint_over_units():
+    from core.follow import split_setpoint
+    assert split_setpoint(1500, [1000, 2000]) == [500, 1000]
+    assert split_setpoint(5000, [1000, 1000]) == [1000, 1000]
+    assert split_setpoint(0, [1000]) == [0.0]
+
+
+def test_self_consume_safe_mode_both_directions():
+    f = LoadFollower(BAT, FollowerConfig(max_step_w=5000))
+    sc = Dispatch(Mode.SELF_CONSUME, True, 0, None)
+    assert f.update(sc, 600, 0, 3.0).watts == 575
+    f2 = LoadFollower(BAT, FollowerConfig(max_step_w=5000))
+    assert f2.update(sc, -800, 0, 3.0).watts == -775

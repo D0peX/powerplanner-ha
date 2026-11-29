@@ -9,7 +9,8 @@ from core.tariff import nl_profile
 
 
 def _marstek(unit):
-    return [v for v in marstek_battery(unit).values() if isinstance(v, str) and "." in v]
+    b = marstek_battery(unit)
+    return [v for v in b.values() if isinstance(v, str) and "." in v]
 
 
 def test_marstek_units_detected_only_when_complete():
@@ -43,3 +44,11 @@ def test_nl_profile_modes():
     sim = nl_profile(netting_until_2027=False)
     assert sim.export_price(0.05, t26) == pytest.approx(0.0605)  # 2027 rules today
     assert nl_profile(export_vat=False).export_price(0.05, t27) == pytest.approx(0.05)
+
+
+def test_marstek_reads_limits_from_readback_and_has_control():
+    from connectors.presets import control_entities
+    b = marstek_battery("m2")
+    assert b["max_charge_entity"] == "sensor.marstek_m2_max_charge_power_number"
+    ce = control_entities(b)
+    assert "select.marstek_m2_forcible_charge_discharge" in ce and "sensor.marstek_m2_rs485_control_mode_number" in ce

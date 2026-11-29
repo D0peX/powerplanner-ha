@@ -7,16 +7,16 @@ v0.1 is shadow-only: it reads entities, plans and explains, and never writes to 
 from __future__ import annotations
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
+from homeassistant.core import Event, HomeAssistant
 from homeassistant.helpers.storage import Store
 
-from .connectors.presets import MARSTEK_SOC, marstek_battery
-from .const import (CONF_BATTERIES, CONF_PRICE_SOURCE, CONF_PRICES_ARE, CONF_TARIFF_MODE, DOMAIN,
-                    PRICE_SOURCE_TIBBER, STORAGE_VERSION)
+from .connectors.presets import MARSTEK_SOC, marstek_battery, marstek_control
+from .const import (CONF_BATTERIES, CONF_OPERATING_MODE, CONF_PRICE_SOURCE, CONF_PRICES_ARE,
+                    CONF_TARIFF_MODE, DEFAULTS, DOMAIN, LIVE_KEYS, PRICE_SOURCE_TIBBER, STORAGE_VERSION)
 from .coordinator import PowerplannerCoordinator
 
-PLATFORMS = [Platform.SENSOR]
+PLATFORMS = [Platform.SENSOR, Platform.SELECT, Platform.NUMBER]
 
 type PowerplannerConfigEntry = ConfigEntry[PowerplannerCoordinator]
 
@@ -28,24 +28,45 @@ async def async_setup_entry(hass: HomeAssistant, entry: PowerplannerConfigEntry)
     entry.runtime_data = coordinator
     coordinator.start_schedule()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    entry.async_on_unload(entry.add_update_listener(_async_reload))
+    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
+
+    async def _on_stop(_event: Event) -> None:
+        # Never leave a forcible charge/discharge running while HA is down (CLAUDE.md section 7).
+        if coordinator.cfg.get(CONF_OPERATING_MODE) == "active":
+            await coordinator.async_stop_control()
+    entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _on_stop))
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: PowerplannerConfigEntry) -> bool:
+    coordinator = entry.runtime_data
+    if coordinator.cfg.get(CONF_OPERATING_MODE) == "active":
+        await coordinator.async_stop_control()
     ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if ok:
-        await entry.runtime_data.async_shutdown_store()
+        await coordinator.async_shutdown_store()
     return ok
 
 
-async def _async_reload(hass: HomeAssistant, entry: PowerplannerConfigEntry) -> None:
+async def _async_options_updated(hass: HomeAssistant, entry: PowerplannerConfigEntry) -> None:
+    """Knobs changed by the config entities apply live; anything else reloads the integration."""
+    coordinator = entry.runtime_data
+    new = {**DEFAULTS, **entry.data, **entry.options}
+    changed = {k for k in set(new) | set(coordinator.cfg) if new.get(k) != coordinator.cfg.get(k)}
+    if changed and changed <= LIVE_KEYS:
+        was_active = coordinator.cfg.get(CONF_OPERATING_MODE) == "active"
+        coordinator.apply_live_options(new)
+        if was_active and new.get(CONF_OPERATING_MODE) != "active":
+            await coordinator.async_stop_control()
+        await coordinator.async_refresh()
+        return
     await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """v1 (single battery, export_mode) -> v2 (battery list, tariff_mode)."""
-    if entry.version > 2:
+    """v1 (single battery, export_mode) -> v2 (battery list, tariff_mode) -> v3 (Marstek read-back
+    limits and control entities)."""
+    if entry.version > 3:
         return False
     if entry.version == 1:
         d = dict(entry.data)
@@ -71,4 +92,16 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.config_entries.async_update_entry(entry, data=d, version=2)
         # The v1 stored-cost tracker may hold double-taxed prices: start it fresh.
         await Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}").async_remove()
+    if entry.version == 2:
+        d = dict(entry.data)
+        units = []
+        for b in d.get(CONF_BATTERIES) or []:
+            m = MARSTEK_SOC.match(str(b.get("soc") or ""))
+            if m:  # limits from the register read-back, plus the control entities
+                b = {**b, **{k: v for k, v in marstek_battery(m.group(1)).items()
+                             if k in ("max_charge_entity", "max_discharge_entity")},
+                     "control": marstek_control(m.group(1))}
+            units.append(b)
+        d[CONF_BATTERIES] = units
+        hass.config_entries.async_update_entry(entry, data=d, version=3)
     return True

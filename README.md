@@ -83,9 +83,14 @@ A complete dashboard view (charts, plan in blocks, economics) to paste into any 
 
 ## Status
 
-**v0.1: shadow mode.** Powerplanner reads, plans and explains. It never writes to a device, so
-it is safe to install next to any other energy management system. Active control (starting
-with Marstek Venus over Modbus) comes after a shadow period, as an explicit opt-in.
+**Shadow by default.** Powerplanner reads, plans and explains, and never writes to a device, so
+it is safe next to any other energy management system. **Active control** (v0.4, Marstek Venus
+via the fonske Modbus package) is an explicit switch on the device page
+(`select.powerplanner_operating_mode`). It is refused while another controller is on, every
+command is checked against the battery's register read-back, and on shutdown the battery is
+left idle. One controller follows the grid meter (never exporting battery energy); the
+battery connector only turns watts into device writes. Controller response: aggressive,
+balanced or smooth.
 
 ## Install
 

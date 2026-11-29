@@ -31,7 +31,18 @@ sections:
         grid_options: {columns: 3}
       - type: tile
         entity: sensor.powerplanner_setpoint
-        name: Setpoint (shadow, follows P1)
+        name: Setpoint (follows P1)
+        grid_options: {columns: 3}
+      - type: tile
+        entity: sensor.powerplanner_control
+        grid_options: {columns: 3}
+      - type: tile
+        entity: select.powerplanner_operating_mode
+        features: [{type: select-options}]
+        grid_options: {columns: 3}
+      - type: tile
+        entity: select.powerplanner_controller_response
+        features: [{type: select-options}]
         grid_options: {columns: 3}
       - type: markdown
         grid_options: {columns: full}

@@ -37,11 +37,14 @@ from .const import (
     PRICE_REFRESH_MINUTES, PRICE_RETRY_MINUTES, PRICE_SOURCE_ATTRIBUTES, PRICE_SOURCE_TIBBER,
     PROFILE_DAYS, PROFILE_REFRESH_HOURS, PUBLISH_HOUR, STORAGE_VERSION, VALUE_MAX_AGE_MINUTES,
     CONF_WINDOW_TOL_CT, FOLLOW_MIN_INTERVAL_S, SIGNAL_SETPOINT, CONF_IMPORT_POWER,
+    CONF_OPERATING_MODE, CONF_RESPONSE, FOREIGN_WRITER_PREFIXES,
 )
 from .core import reasons
 from .core.dispatch import Dispatch, Window, dispatch_for, windows
 from .core.economics import StoredCostTracker, wear_from_purchase
-from .core.follow import LoadFollower
+from .core.follow import LoadFollower, response_profile
+from .connectors.marstek_control import MarstekController
+from .core.models import Mode
 from .core.forecast import (LoadProfile, build_intervals, build_load_profile, export_prices,
                             local_midnight, net_load_hourly)
 from .core.models import QUARTER, BatterySpec, Interval, Plan, PlannerConfig, QuarterPlan
@@ -123,6 +126,10 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         self.spec: BatterySpec | None = None
         self.setpoint: dict[str, Any] = {"watts": None, "reason": "no plan"}
         self._follow_at: datetime | None = None
+        self.controller: MarstekController | None = None
+        self.control: dict[str, Any] = {"state": "shadow"}
+        self._control_busy = False
+        self._unit_limits: tuple[list[float], list[float]] = ([], [])
 
     # ---------------------------------------------------------------- lifecycle
     async def async_load(self) -> None:
@@ -147,16 +154,21 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
     @callback
     def _on_meter(self, _event: Any) -> None:
         now = dt_util.utcnow()
-        if self._follow_at and (now - self._follow_at).total_seconds() < FOLLOW_MIN_INTERVAL_S:
+        min_s = response_profile(self.cfg.get(CONF_RESPONSE, "balanced")).min_interval_s or FOLLOW_MIN_INTERVAL_S
+        if self._follow_at and (now - self._follow_at).total_seconds() < min_s:
             return
         self._follow_at = now
         self.update_setpoint()
 
     @callback
     def update_setpoint(self) -> None:
-        """Shadow load follower: what the battery would be told now. Never written to a device."""
+        """Load follower: the setpoint for now. Written to the battery only in active mode."""
         s = self.data
-        if s is None or s.dispatch is None or self.follower is None or s.soc_kwh is None:
+        d = None if s is None else s.dispatch
+        if s is not None and d is None and self.spec is not None:  # safe mode: no plan
+            d = (Dispatch(Mode.SELF_CONSUME, True, 0.0, None)
+                 if self.cfg[CONF_SAFE_MODE] == "SELF_CONSUME" else Dispatch(Mode.IDLE, False, 0.0, None))
+        if s is None or d is None or self.follower is None:
             new = {"watts": None, "reason": "no plan"}
         else:
             imp = self._num(self.cfg.get(CONF_IMPORT_POWER), "power")
@@ -164,18 +176,88 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
             batt = self._battery_power()
             soc = self._soc_now()
             if imp is None or batt is None or soc is None:
-                new = {"watts": None, "reason": "meter or battery unavailable"}
+                # Cannot follow without the meter: idle rather than guess.
+                new = {"watts": 0 if d.power_w else None, "reason": "meter or battery unavailable"}
             else:
                 p1 = imp - exp
-                sp = self.follower.update(s.dispatch, p1, batt, soc)
-                w = s.dispatch.window
+                sp = self.follower.update(d, p1, batt, soc)
+                w = d.window
                 new = {"watts": round(sp.watts), "reason": sp.reason, "p1_w": round(p1),
                        "battery_w": round(batt), "net_load_w": round(p1 + batt), "soc_kwh": round(soc, 3),
-                       "limit_kwh": None if s.dispatch.limit_kwh is None else round(s.dispatch.limit_kwh, 2),
-                       "window": None if w is None else w.to_dict()}
-        if new != self.setpoint:
+                       "limit_kwh": None if d.limit_kwh is None else round(d.limit_kwh, 2),
+                       "dispatch": d.mode.value, "window": None if w is None else w.to_dict()}
+        changed = new != self.setpoint
+        if changed:
             self.setpoint = new
+        if self.cfg.get(CONF_OPERATING_MODE) == "active":
+            self._drive(new.get("watts"))
+        if changed:
             async_dispatcher_send(self.hass, f"{SIGNAL_SETPOINT}_{self.config_entry.entry_id}")
+
+    def apply_live_options(self, cfg: dict[str, Any]) -> None:
+        self.cfg = dict(cfg)
+        self.follower = None  # rebuilt with the new response profile on the next plan
+        if self.spec is not None:
+            self.follower = LoadFollower(self.spec, response_profile(self.cfg.get(CONF_RESPONSE, "balanced")))
+        if self.cfg.get(CONF_OPERATING_MODE) != "active":
+            self.control = {"state": "shadow", "reason": "shadow mode: nothing is written"}
+
+    # ---------------------------------------------------------------- active control
+    def active_check(self) -> str | None:
+        """None if active control may run, else the reason it is refused."""
+        if self.controller is None or not self.controller.units:
+            return "no controllable battery (only Marstek via the fonske package is supported)"
+        if len(self.controller.units) != len(self._batteries()):
+            return "not every battery unit has control entities"
+        missing = self.controller.missing_entities()
+        if missing:
+            return f"control entities missing: {', '.join(missing[:3])}"
+        for st in self.hass.states.async_all("switch"):
+            if st.entity_id.startswith(FOREIGN_WRITER_PREFIXES) and st.state == "on":
+                return f"another controller is active ({st.entity_id}): single writer"
+        return None
+
+    def _ensure_controller(self) -> None:
+        if self.controller is None:
+            self.controller = MarstekController(self.hass, self._batteries())
+        if self._unit_limits[0]:
+            self.controller.set_limits(*self._unit_limits)
+
+    @callback
+    def _drive(self, watts: float | None) -> None:
+        self._ensure_controller()
+        refused = self.active_check()
+        if refused:
+            self.control = {"state": "refused", "reason": refused}
+            return
+        assert self.controller is not None
+        bad = self.controller.verify()
+        if watts is None:  # no setpoint (no plan, no meter): idle, never guess
+            watts = 0.0
+        self.control = {"state": "mismatch" if bad else "active", "reason": (
+            f"read-back differs on {', '.join(bad)}: re-sent" if bad else "following plan"),
+            **self.controller.status()}
+        if self._control_busy:
+            return
+        self._control_busy = True
+
+        async def run() -> None:
+            try:
+                await self.controller.apply(float(watts), force=bool(bad))
+            finally:
+                self._control_busy = False
+        self.hass.async_create_task(run(), eager_start=True)
+
+    async def async_stop_control(self, release: bool = False) -> None:
+        """Leave the battery idle (forcible stop). release=True hands it back to its own mode."""
+        if self.controller is None or not self.controller.units or self.controller.missing_entities():
+            return
+        if release:
+            await self.controller.release()
+        else:
+            await self.controller.stop()
+        self.control = {"state": "shadow", "reason": "released to the battery's own mode" if release
+                        else "stopped: battery idle (forcible stop)", **self.controller.status()}
 
     def _soc_now(self) -> float | None:
         total = 0.0
@@ -374,6 +456,7 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
             max_d += ud
             per_unit.append({"name": b.get("name"), "soc_pct": soc_pct, "capacity_kwh": ucap,
                              "max_charge_w": uc, "max_discharge_w": ud})
+        self._unit_limits = ([u["max_charge_w"] for u in per_unit], [u["max_discharge_w"] for u in per_unit])
         wear = float(cfg[CONF_WEAR_CT]) / 100
         purchase, cycles = cfg.get(CONF_PURCHASE_PRICE), cfg.get(CONF_WARRANTY_CYCLES)
         eta = float(cfg[CONF_ETA_RT])
@@ -442,7 +525,8 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
     # ---------------------------------------------------------------- main update
     async def _async_update_data(self) -> PlannerState:
         now = dt_util.utcnow()
-        state = PlannerState(updated=now, mode=self.cfg[CONF_SAFE_MODE])
+        state = PlannerState(updated=now, mode=self.cfg[CONF_SAFE_MODE],
+                             operating_mode=self.cfg.get(CONF_OPERATING_MODE, "shadow"))
         if self._need_price_fetch(now):
             await self._fetch_prices(now)
         await self._refresh_profile(now)
@@ -509,7 +593,7 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
                                      f"charge from PV surplus only, up to {w.limit_kwh:.2f} kWh. "
                                      f"Plan: {cur.explanation}")
         if self.spec != spec or self.follower is None:
-            self.spec, self.follower = spec, LoadFollower(spec)
+            self.spec, self.follower = spec, LoadFollower(spec, response_profile(self.cfg.get(CONF_RESPONSE, "balanced")))
         state.horizon_end = result.quarters[-1].start + QUARTER
         state.stored_value_ct = round(cur.stored_value_eur_per_kwh * 100, 1)
         state.terminal_value_ct = round(result.terminal_value_eur_per_kwh * 100, 1)

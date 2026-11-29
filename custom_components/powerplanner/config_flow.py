@@ -91,7 +91,7 @@ def economics_schema(c: dict[str, Any]) -> vol.Schema:
 
 
 class PowerplannerConfigFlow(ConfigFlow, domain=DOMAIN):
-    VERSION = 2
+    VERSION = 3
 
     def __init__(self) -> None:
         self._data: dict[str, Any] = {CONF_BATTERIES: []}
@@ -263,7 +263,7 @@ class PowerplannerOptionsFlow(OptionsFlow):
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
-            opts = dict(user_input)
+            opts = {**self.config_entry.options, **user_input}  # keep operating mode / response
             for key in (CONF_PURCHASE_PRICE, CONF_WARRANTY_CYCLES):  # cleared field overrides data
                 opts.setdefault(key, None)
             return self.async_create_entry(data=opts)

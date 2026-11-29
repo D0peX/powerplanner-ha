@@ -57,6 +57,8 @@ CONF_SOLAR_TOMORROW = "solar_tomorrow_entity"
 CONF_SOLAR_PEAK_TODAY = "solar_peak_today_entity"
 CONF_SOLAR_PEAK_TOMORROW = "solar_peak_tomorrow_entity"
 CONF_PV_P90_FRACTION = "pv_p90_fraction"
+CONF_OPERATING_MODE = "operating_mode"   # shadow | active
+CONF_RESPONSE = "controller_response"    # aggressive | balanced | smooth
 CONF_WINDOW_TOL_CT = "window_tol_ct"     # price tolerance that widens a window (follow the load)
 
 # Economics / planner knobs (CLAUDE.md section 9)
@@ -94,6 +96,8 @@ DEFAULTS = {
     CONF_FALLBACK_LOAD_W: 500.0,
     CONF_SAFE_MODE: "IDLE",
     CONF_WINDOW_TOL_CT: 1.0,
+    CONF_OPERATING_MODE: "shadow",
+    CONF_RESPONSE: "balanced",
 }
 
 # Keys holding entity ids: redacted in diagnostics (ids can contain an address).
@@ -115,3 +119,10 @@ VALUE_MAX_AGE_MINUTES = 15  # keep a last valid sensor value through short `unav
 # Load follower (shadow: computed and published, never written to a device).
 SIGNAL_SETPOINT = f"{DOMAIN}_setpoint"
 FOLLOW_MIN_INTERVAL_S = 5  # at most one setpoint evaluation per 5 s
+
+OPERATING_MODES = ["shadow", "active"]
+RESPONSES = ["aggressive", "balanced", "smooth"]
+# Options that the config entities change live (no reload of the integration).
+LIVE_KEYS = {"operating_mode", "controller_response", "min_margin_ct", "window_tol_ct", "wear_ct", "eta_rt"}
+# Entities of other battery controllers; any of them "on" blocks active control (single writer).
+FOREIGN_WRITER_PREFIXES = ("switch.omnibattery",)

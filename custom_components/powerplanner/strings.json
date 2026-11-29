@@ -232,6 +232,46 @@
       },
       "setpoint": {
         "name": "Setpoint"
+      },
+      "control": {
+        "name": "Control",
+        "state": {
+          "shadow": "Shadow",
+          "active": "Active",
+          "refused": "Refused",
+          "mismatch": "Read-back mismatch"
+        }
+      }
+    },
+    "select": {
+      "operating_mode": {
+        "name": "Operating mode",
+        "state": {
+          "shadow": "Shadow (plan and explain only)",
+          "active": "Active (control the battery)"
+        }
+      },
+      "controller_response": {
+        "name": "Controller response",
+        "state": {
+          "aggressive": "Aggressive",
+          "balanced": "Balanced",
+          "smooth": "Smooth"
+        }
+      }
+    },
+    "number": {
+      "min_margin_ct": {
+        "name": "Minimum margin"
+      },
+      "window_tol_ct": {
+        "name": "Window price tolerance"
+      },
+      "wear_ct": {
+        "name": "Wear per discharged kWh"
+      },
+      "eta_rt": {
+        "name": "Round-trip efficiency"
       }
     }
   }

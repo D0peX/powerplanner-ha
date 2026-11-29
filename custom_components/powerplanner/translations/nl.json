@@ -232,6 +232,46 @@
       },
       "setpoint": {
         "name": "Stuurwaarde"
+      },
+      "control": {
+        "name": "Aansturing",
+        "state": {
+          "shadow": "Meekijken",
+          "active": "Actief",
+          "refused": "Geweigerd",
+          "mismatch": "Terugmelding wijkt af"
+        }
+      }
+    },
+    "select": {
+      "operating_mode": {
+        "name": "Werkstand",
+        "state": {
+          "shadow": "Meekijken (alleen plannen en uitleggen)",
+          "active": "Actief (stuurt de accu)"
+        }
+      },
+      "controller_response": {
+        "name": "Reactie regelaar",
+        "state": {
+          "aggressive": "Agressief",
+          "balanced": "Gebalanceerd",
+          "smooth": "Rustig"
+        }
+      }
+    },
+    "number": {
+      "min_margin_ct": {
+        "name": "Minimale marge"
+      },
+      "window_tol_ct": {
+        "name": "Prijstolerantie venster"
+      },
+      "wear_ct": {
+        "name": "Slijtage per ontladen kWh"
+      },
+      "eta_rt": {
+        "name": "Rendement heen en terug"
       }
     }
   }

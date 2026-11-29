@@ -42,7 +42,12 @@ def battery_entities(battery: Dict[str, object]) -> List[str]:
 
 
 def marstek_battery(unit: str) -> Dict[str, object]:
-    """Battery config for one Marstek unit (fonske package). AC power: + = discharge."""
+    """Battery config for one Marstek unit (fonske package). AC power: + = discharge.
+
+    Power limits are read from the register read-back sensors (`*_number`): the package's
+    number/select entities are `optimistic` and show what was written, not what the device has.
+    `control` holds the write entities and their read-back sensors (used only in active mode).
+    """
     p = f"marstek_{unit}"
     return {
         "name": f"Marstek {unit}",
@@ -50,11 +55,33 @@ def marstek_battery(unit: str) -> Dict[str, object]:
         "power": f"sensor.{p}_ac_power",
         "invert": False,
         "capacity_entity": f"sensor.{p}_battery_total_energy",
-        "max_charge_entity": f"number.{p}_max_charge_power",
-        "max_discharge_entity": f"number.{p}_max_discharge_power",
+        "max_charge_entity": f"sensor.{p}_max_charge_power_number",
+        "max_discharge_entity": f"sensor.{p}_max_discharge_power_number",
         "charge_counter": f"sensor.{p}_lifetime_charging_energy",
         "discharge_counter": f"sensor.{p}_lifetime_discharging_energy",
+        "control": marstek_control(unit),
     }
+
+
+def marstek_control(unit: str) -> Dict[str, str]:
+    """Write entities of the fonske package plus the register sensors that read them back."""
+    p = f"marstek_{unit}"
+    return {
+        "type": "marstek_fonske",
+        "rs485": f"select.{p}_rs485_control_mode",            # disable | enable
+        "forcible": f"select.{p}_forcible_charge_discharge",   # stop | charge | discharge
+        "charge_power": f"number.{p}_forcible_charge_power",   # W
+        "discharge_power": f"number.{p}_forcible_discharge_power",
+        "rb_rs485": f"sensor.{p}_rs485_control_mode_number",   # 21930 enable / 21947 disable
+        "rb_forcible": f"sensor.{p}_forcible_charge_discharge_number",  # 0 / 1 / 2
+        "rb_charge_power": f"sensor.{p}_forcible_charge_power_number",
+        "rb_discharge_power": f"sensor.{p}_forcible_discharge_power_number",
+    }
+
+
+def control_entities(battery: Dict[str, object]) -> List[str]:
+    c = battery.get("control") or {}
+    return [v for k, v in c.items() if k != "type"] if isinstance(c, dict) else []
 
 
 def dsmr_meter(entity_ids: Iterable[str]) -> Optional[Dict[str, object]]:
