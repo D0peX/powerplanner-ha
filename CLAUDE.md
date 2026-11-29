@@ -536,6 +536,13 @@ Bug found live: v1 let the user mark Tibber prices as "market", which added fee,
 second time (57 ct instead of 36 ct). Tibber is now always all-in; migration v1 -> v2 fixes the
 entry and resets the stored-cost tracker. Regression test in `tests/ha`.
 
+v0.2.1 (29 Nov 2026): plan sensor gets `price_ct`, `export_ct`, `net_load_kwh`, `value_ct` per
+quarter and a `segments` attribute (`core/summary.py`: runs of equal mode+reason merged);
+`docs/dashboard.md` has an apexcharts-card chart (price vs stored value, power, SOC) and a
+Markdown table. Live 29 Nov: discharge planned in scattered single quarters 16:45-19:15
+(922/553 W), `margin_ct` negative on discharge quarters (it is the best round trip through
+the quarter, not the value of discharging stored energy): confusing on a dashboard, revisit.
+
 Known gaps (next steps):
 - Load profile is net load (PV of past days included), PV forecast is subtracted again:
   underestimates daytime load on sunny days. Planned discharge shows ~922 W instead of 1000 W

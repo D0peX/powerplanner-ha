@@ -1,0 +1,116 @@
+# Dashboard: see what the planner decided and why
+
+`sensor.powerplanner_plan` carries the whole plan in two attributes (not recorded):
+
+- `quarters`: one row per quarter: `start`, `mode`, `power_w` (+ = discharge, - = charge),
+  `soc_end_kwh`, `grid_kwh`, `price_ct` (import, all-in), `export_ct`, `net_load_kwh`
+  (forecast, load minus PV), `value_ct` (what one stored kWh is worth after this quarter),
+  `reason`, `margin_ct`.
+- `segments`: consecutive quarters with the same mode and reason merged into blocks: `start`,
+  `end`, `mode`, `reason`, `explanation`, `quarters`, `battery_kwh` (+ = discharged),
+  `avg/min/max_price_ct`, `soc_start_kwh`, `soc_end_kwh`.
+
+How to read the chart: the battery discharges where the **price line** rises above the
+**stored-value line** by more than wear, and charges where price / efficiency falls below it.
+Where the two lines stay close, it does nothing: the gap does not pay for losses and wear.
+
+## Chart (apexcharts-card, HACS)
+
+```yaml
+type: custom:apexcharts-card
+header:
+  show: true
+  title: Powerplanner plan
+graph_span: 2d
+span:
+  start: day
+now:
+  show: true
+  label: now
+apex_config:
+  legend:
+    show: true
+  tooltip:
+    shared: true
+yaxis:
+  - id: price
+    decimals: 0
+    apex_config:
+      title: {text: ct/kWh}
+  - id: power
+    opposite: true
+    decimals: 0
+    apex_config:
+      title: {text: W (+ discharge / - charge)}
+  - id: soc
+    opposite: true
+    min: 0
+    max: 100
+    decimals: 0
+    apex_config:
+      title: {text: SOC %}
+series:
+  - entity: sensor.powerplanner_plan
+    name: Import price
+    yaxis_id: price
+    type: line
+    curve: stepline
+    stroke_width: 2
+    data_generator: |
+      return (entity.attributes.quarters || []).map(q => [new Date(q.start).getTime(), q.price_ct]);
+  - entity: sensor.powerplanner_plan
+    name: Value of a stored kWh
+    yaxis_id: price
+    type: line
+    curve: stepline
+    stroke_width: 1
+    stroke_dash: 4
+    data_generator: |
+      return (entity.attributes.quarters || []).map(q => [new Date(q.start).getTime(), q.value_ct]);
+  - entity: sensor.powerplanner_plan
+    name: Battery power
+    yaxis_id: power
+    type: column
+    data_generator: |
+      return (entity.attributes.quarters || []).map(q => [new Date(q.start).getTime(), q.power_w]);
+  - entity: sensor.powerplanner_plan
+    name: SOC (expected)
+    yaxis_id: soc
+    type: line
+    curve: smooth
+    stroke_width: 2
+    data_generator: |
+      const cap = (entity.attributes.battery || {}).capacity_kwh || 1;
+      return (entity.attributes.quarters || []).map(q =>
+        [new Date(q.start).getTime() + 15 * 60 * 1000, Math.round(q.soc_end_kwh / cap * 1000) / 10]);
+```
+
+## Plan as text (Markdown card, built in)
+
+```yaml
+type: markdown
+title: Plan in blocks
+content: |
+  **Now:** {{ states('sensor.powerplanner_mode') }}, {{ states('sensor.powerplanner_explanation') }}
+
+  | When | What | Price ct | Battery | Why |
+  |---|---|---|---|---|
+  {%- for g in state_attr('sensor.powerplanner_plan', 'segments') or [] %}
+  | {{ as_timestamp(g.start) | timestamp_custom('%a %H:%M') }}-{{ as_timestamp(g.end) | timestamp_custom('%H:%M') }} | {{ g.mode }} | {{ g.min_price_ct }}-{{ g.max_price_ct }} | {{ '%+.2f' | format(g.battery_kwh) }} kWh | {{ g.explanation }} |
+  {%- endfor %}
+
+  Expected saving over the horizon: EUR {{ states('sensor.powerplanner_expected_savings') }}
+  (incl. wear) · horizon until {{ as_timestamp(states('sensor.powerplanner_horizon_end')) | timestamp_custom('%a %H:%M') }}
+```
+
+The explanation of a block is that of its first quarter.
+
+## When does the planner evaluate?
+
+- **Every quarter**, 5 s after :00, :15, :30 and :45, it re-plans the whole horizon from the
+  current SOC. Also at start-up and after a settings change.
+- **Prices** are fetched at most once an hour, and from 15:00 every 10 minutes until
+  tomorrow's prices are in.
+- **Load profile** (7-day median from the recorder statistics) is refreshed every 6 hours.
+- No `replan_threshold` yet: a new plan replaces the old one every quarter, even if it is only
+  marginally different (known gap).

@@ -40,7 +40,7 @@ from .core import reasons
 from .core.economics import StoredCostTracker, wear_from_purchase
 from .core.forecast import (LoadProfile, build_intervals, build_load_profile, export_prices,
                             local_midnight, net_load_hourly)
-from .core.models import QUARTER, BatterySpec, Plan, PlannerConfig, QuarterPlan
+from .core.models import QUARTER, BatterySpec, Interval, Plan, PlannerConfig, QuarterPlan
 from .core.planner import plan as run_plan
 from .core.prices import parse_price_list, parse_tibber_get_prices, to_quarters
 from .core.shadow import ShadowLog
@@ -60,6 +60,7 @@ class PlannerState:
     updated: datetime
     operating_mode: str = "shadow"
     plan: Plan | None = None
+    intervals: list[Interval] = field(default_factory=list)
     current: QuarterPlan | None = None
     mode: str = "IDLE"
     power_w: float = 0.0
@@ -426,6 +427,7 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
 
         cur = result.quarters[0]
         state.plan, state.current = result, cur
+        state.intervals = intervals
         state.mode, state.power_w, state.reason = cur.mode.value, round(cur.power_w), cur.reason
         state.explanation = cur.explanation
         state.horizon_end = result.quarters[-1].start + QUARTER

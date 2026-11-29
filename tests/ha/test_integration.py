@@ -149,6 +149,9 @@ async def test_setup_plans_in_shadow_mode(hass: HomeAssistant, amsterdam) -> Non
     assert hass.states.get("sensor.powerplanner_reason").state != "DATA_STALE_SAFE_MODE"
     plan = hass.states.get("sensor.powerplanner_plan")
     assert int(plan.state) > 96 and plan.attributes["quarters"][0]["mode"]
+    assert plan.attributes["quarters"][0]["price_ct"] is not None
+    segs = plan.attributes["segments"]
+    assert segs and sum(g["quarters"] for g in segs) == int(plan.state)
     assert plan.attributes["battery"]["max_discharge_w"] == 1000.0  # kW entity converted
     assert float(hass.states.get("sensor.powerplanner_stored_value").state) > 0
     pv = hass.states.get("sensor.powerplanner_pv_forecast_horizon")

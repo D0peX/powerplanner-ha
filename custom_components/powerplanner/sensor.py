@@ -17,6 +17,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from . import PowerplannerConfigEntry
 from .const import DOMAIN
 from .coordinator import PlannerState, PowerplannerCoordinator
+from .core.summary import quarter_rows, segments
 
 CT_KWH = "ct/kWh"
 MAX_STATE_LEN = 255
@@ -44,15 +45,10 @@ def _current_attrs(s: PlannerState) -> dict[str, Any]:
 
 def _plan_attrs(s: PlannerState) -> dict[str, Any]:
     if s.plan is None:
-        return {"quarters": [], "partial_horizon": None, "warnings": s.warnings}
+        return {"quarters": [], "segments": [], "partial_horizon": None, "warnings": s.warnings}
     return {
-        "quarters": [
-            {"start": q.start.isoformat(), "mode": q.mode.value, "power_w": round(q.power_w),
-             "soc_end_kwh": round(q.soc_end_kwh, 2), "grid_kwh": round(q.grid_kwh, 3),
-             "reason": q.reason,
-             "margin_ct": None if q.margin_eur_per_kwh is None else round(q.margin_eur_per_kwh * 100, 1)}
-            for q in s.plan.quarters
-        ],
+        "quarters": quarter_rows(s.plan, s.intervals),
+        "segments": [g.to_dict() for g in segments(s.plan, s.intervals)],
         "partial_horizon": s.plan.partial_horizon,
         "horizon_end": s.horizon_end.isoformat() if s.horizon_end else None,
         "total_cost_eur": round(s.plan.total_cost_eur, 3),
@@ -137,7 +133,7 @@ class PlanSensor(CoordinatorEntity[PowerplannerCoordinator], SensorEntity):
 
     _attr_has_entity_name = True
     _attr_translation_key = "plan"
-    _unrecorded_attributes = frozenset({"quarters", "battery", "warnings"})
+    _unrecorded_attributes = frozenset({"quarters", "segments", "battery", "warnings"})
 
     def __init__(self, coordinator: PowerplannerCoordinator, device: DeviceInfo) -> None:
         super().__init__(coordinator)
@@ -182,7 +178,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: PowerplannerConfigEntry,
     coordinator = entry.runtime_data
     device = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Powerplanner",
                         manufacturer="powerplanner-ha", entry_type=DeviceEntryType.SERVICE,
-                        sw_version="0.2.0")
+                        sw_version="0.2.1")
     entities: list[SensorEntity] = [PPSensor(coordinator, d, device) for d in SENSORS]
     entities.append(PlanSensor(coordinator, device))
     async_add_entities(entities)
