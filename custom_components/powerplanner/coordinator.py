@@ -38,7 +38,7 @@ from .const import (
     PRICE_REFRESH_MINUTES, PRICE_RETRY_MINUTES, PRICE_SOURCE_ATTRIBUTES, PRICE_SOURCE_TIBBER,
     PROFILE_DAYS, PROFILE_REFRESH_HOURS, PUBLISH_HOUR, STORAGE_VERSION, VALUE_MAX_AGE_MINUTES,
     CONF_WINDOW_TOL_CT, FOLLOW_MIN_INTERVAL_S, SIGNAL_SETPOINT, CONF_IMPORT_POWER,
-    CONF_OPERATING_MODE, CONF_RESPONSE, FOREIGN_WRITER_PREFIXES,
+    CONF_OPERATING_MODE, CONF_RESPONSE, FOREIGN_WRITER_PREFIXES, CONF_ETA_SOURCE, EFFICIENCY_DAYS,
 )
 from .core import reasons
 from .core.dispatch import Dispatch, Window, dispatch_for, windows
@@ -54,6 +54,7 @@ from .core.prices import parse_price_list, parse_tibber_get_prices, to_quarters
 from .core.shadow import ShadowLog
 from .core.solar import p90_from_p50, solar_noon, spread_total
 from .core.standby import StandbyEstimate, estimate_standby_w
+from .core.efficiency import EfficiencyEstimate, measure_eta_rt
 from .core.tariff import nl_profile
 
 _LOGGER = logging.getLogger(__name__)
@@ -85,6 +86,7 @@ class PlannerState:
     eta_rt: float | None = None
     eta_measured_uncorrected: float | None = None
     standby_w: float | None = None
+    eta_info: dict[str, Any] = field(default_factory=dict)
     standby_info: dict[str, Any] = field(default_factory=dict)
     wear_ct: float | None = None
     min_margin_ct: float | None = None
@@ -138,6 +140,8 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         self._standby: StandbyEstimate | None = None
         self._standby_units: list[dict[str, Any]] = []
         self._standby_at: datetime | None = None
+        self._eta: EfficiencyEstimate | None = None
+        self._eta_note = "not measured yet"
 
     # ---------------------------------------------------------------- lifecycle
     async def async_load(self) -> None:
@@ -464,6 +468,72 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
                 stretches += est.stretches
         self._standby_units = units
         self._standby = StandbyEstimate(total, hours, stretches) if hours > 0 else None
+        await self._refresh_efficiency(now)
+
+    async def _refresh_efficiency(self, now: datetime) -> None:
+        """Round-trip efficiency from counter and SOC history (core/efficiency.py), all units summed.
+
+        The standby drain subtracted is the one the planner uses, so losses are counted once.
+        """
+        start = now - timedelta(days=EFFICIENCY_DAYS)
+        ch = dis = e0 = e1 = 0.0
+        res = 0.0
+        t_first: datetime | None = None
+        for b in self._batteries():
+            ids = [b.get("soc"), b.get("charge_counter"), b.get("discharge_counter")]
+            cap = self._num(b.get("capacity_entity"), "energy") or float(b.get("capacity_kwh") or 0)
+            if not all(ids) or cap <= 0:
+                self._eta, self._eta_note = None, "needs SOC and both lifetime counters per unit"
+                return
+            try:
+                hist = await get_instance(self.hass).async_add_executor_job(self._history, start, now, ids)
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.debug("efficiency history unavailable: %s", err)
+                return
+            ser = []
+            for eid in ids:
+                pts = []
+                for st in hist.get(eid, []):
+                    try:
+                        pts.append((max(st.last_changed, start), float(st.state)))
+                    except (TypeError, ValueError):
+                        continue
+                if len(pts) < 2:
+                    self._eta, self._eta_note = None, "not enough history yet"
+                    return
+                ser.append(pts)
+            soc, cc, dc = ser
+            for pts in (cc, dc):
+                if any(b2 < a2 - 0.01 for (_, a2), (_, b2) in zip(pts, pts[1:])):
+                    self._eta, self._eta_note = None, "lifetime counter went down (reset?): skipped"
+                    return
+            t0 = max(soc[0][0], cc[0][0], dc[0][0])
+            t_first = t0 if t_first is None else max(t_first, t0)
+
+            def at(pts: list[tuple[datetime, float]], t: datetime) -> float:
+                v = pts[0][1]
+                for ts, x in pts:
+                    if ts > t:
+                        break
+                    v = x
+                return v
+
+            ch += cc[-1][1] - at(cc, t0)
+            dis += dc[-1][1] - at(dc, t0)
+            e0 += at(soc, t0) / 100 * cap
+            e1 += soc[-1][1] / 100 * cap
+            steps = [abs(b2 - a2) for (_, a2), (_, b2) in zip(soc, soc[1:]) if abs(b2 - a2) > 1e-6]
+            res += min(min(steps) if steps else 1.0, 1.0) / 100 * cap  # SOC step, at most 1 %
+        if t_first is None:
+            self._eta, self._eta_note = None, "no battery"
+            return
+        hours = (now - t_first).total_seconds() / 3600
+        sb = self._standby.watts if self._standby else 0.0
+        est = measure_eta_rt(ch, dis, e0, e1, hours, standby_w=sb,
+                             standby_uncertainty_w=1.5 * len(self._batteries()) if self._standby else 0.0,
+                             soc_resolution_kwh=res)
+        self._eta = est
+        self._eta_note = est.note if est else "no charging in the window yet"
 
     def _history(self, start: datetime, end: datetime, entity_ids: list[str]) -> dict[str, list[Any]]:
         out: dict[str, list[Any]] = {}
@@ -525,7 +595,23 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         self._unit_limits = ([u["max_charge_w"] for u in per_unit], [u["max_discharge_w"] for u in per_unit])
         wear = float(cfg[CONF_WEAR_CT]) / 100
         purchase, cycles = cfg.get(CONF_PURCHASE_PRICE), cfg.get(CONF_WARRANTY_CYCLES)
-        eta = float(cfg[CONF_ETA_RT])
+        eta_set = float(cfg[CONF_ETA_RT])
+        eta = eta_set
+        source = "setting"
+        if cfg.get(CONF_ETA_SOURCE, "measured") == "manual":
+            source = "setting (manual)"
+        elif self._eta is not None and self._eta.usable:
+            eta, source = round(self._eta.eta_rt, 3), "measured"
+        m = self._eta
+        state.eta_info = {
+            "source": source, "setting_pct": round(eta_set * 100, 1),
+            "measured_pct": None if m is None else round(m.eta_rt * 100, 1),
+            "measured_range_pct": None if m is None else [round(m.lo * 100, 1), round(m.hi * 100, 1)],
+            "measured_note": self._eta_note,
+            "window_days": None if m is None else round(m.hours / 24, 1),
+            "charged_kwh": None if m is None else round(m.charged_kwh, 2),
+            "discharged_kwh": None if m is None else round(m.discharged_kwh, 2),
+            "standby_drain_kwh": None if m is None else round(m.drain_kwh, 2)}
         if purchase and cycles:
             wear = wear_from_purchase(float(purchase), float(cycles), cap, float(cfg[CONF_DOD]), eta ** 0.5)
         spec = BatterySpec(capacity_kwh=cap, min_soc=float(cfg[CONF_MIN_SOC]) / 100,

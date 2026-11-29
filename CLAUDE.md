@@ -688,6 +688,21 @@ v0.4.2 (29 Nov 2026): **standby loss** (`core/standby.py`).
   EUR 180 / 244 / 264 / 278; 2500 W per unit adds nothing. Each extra unit also drains ~7 W
   (~EUR 14/year), so the 2nd unit nets ~EUR 60/year (~17 years on EUR 1000, price unverified).
 
+v0.4.3 (29 Nov 2026): **measured round-trip efficiency** (`core/efficiency.py`), no user input.
+- Energy balance over a window: `charged x eta_c - discharged / eta_d = dSOC + drain`, solved for
+  eta; no commissioning date or start SOC needed. The drain subtracted is the planner's
+  standby_w, so losses are counted once (standby 0 W -> drain stays inside eta, also consistent).
+- Coordinator: last 10 days of counter + SOC history (recorder purge default), units summed,
+  re-measured every 6 h. Usable only with >= 8 kWh charged, >= 4 kWh discharged, plausible
+  (0.60-0.99), band <= +-0.02 (SOC resolution, standby +-1.5 W per unit); otherwise the setting.
+  `select.powerplanner_efficiency_source` measured (default, setting = fallback) | manual.
+  `sensor.powerplanner_efficiency` shows source, setting, measured value + range, window, kWh.
+- Reference install: lifetime (~25.5 days) 0.873 +- 0.005 with 7.2 W drain (0.852 without);
+  independent window 19-28 Nov (59 kWh charged) 0.871 +- 0.007 (0.847 without). The configured
+  0.85 was the lumped value. Counters assumed AC side (unverified).
+- New users: neither standby nor efficiency needs to be known; both start at 0 W / setting and
+  switch to measured values once the history allows.
+
 Known gaps (next steps):
 - Load profile is net load (PV of past days included), PV forecast is subtracted again:
   underestimates daytime load on sunny days. Planned discharge shows ~922 W instead of 1000 W
@@ -700,7 +715,7 @@ Known gaps (next steps):
 - SELF_CONSUME vs DISCHARGE label flips due to SOC-grid quantisation; mode derivation needs a
   tolerance or a controller-level merge.
 - Not yet: `alternatives_considered`, plan stability/replan_threshold (17), stale data (12),
-  restart safety (23), efficiency drift reporting (15). These belong in the coordinator layer.
+  restart safety (23), efficiency per power band. These belong in the coordinator layer.
 
 ## 11. Open questions for the maintainer
 

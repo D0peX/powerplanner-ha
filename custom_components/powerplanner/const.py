@@ -64,6 +64,7 @@ CONF_WINDOW_TOL_CT = "window_tol_ct"     # price tolerance that widens a window 
 
 # Economics / planner knobs (CLAUDE.md section 9)
 CONF_ETA_RT = "eta_rt"
+CONF_ETA_SOURCE = "efficiency_source"  # measured (fallback: eta_rt) | manual
 CONF_WEAR_CT = "wear_ct"
 CONF_PURCHASE_PRICE = "purchase_price_eur"
 CONF_WARRANTY_CYCLES = "warranty_cycles"
@@ -92,6 +93,7 @@ DEFAULTS = {
     CONF_MAX_SOC: 100.0,
     CONF_PV_P90_FRACTION: 0.3,
     CONF_ETA_RT: 0.85,
+    CONF_ETA_SOURCE: "measured",
     CONF_WEAR_CT: 4.0,
     CONF_DOD: 0.9,
     CONF_MIN_MARGIN_CT: 3.0,
@@ -124,7 +126,9 @@ FOLLOW_MIN_INTERVAL_S = 5  # at most one setpoint evaluation per 5 s
 
 OPERATING_MODES = ["shadow", "active"]
 RESPONSES = ["aggressive", "balanced", "smooth"]
+ETA_SOURCES = ["measured", "manual"]
+EFFICIENCY_DAYS = 10  # recorder default purge_keep_days
 # Options that the config entities change live (no reload of the integration).
-LIVE_KEYS = {"operating_mode", "controller_response", "min_margin_ct", "window_tol_ct", "wear_ct", "eta_rt"}
+LIVE_KEYS = {"operating_mode", "controller_response", "min_margin_ct", "window_tol_ct", "wear_ct", "eta_rt", "efficiency_source"}
 # Entities of other battery controllers; any of them "on" blocks active control (single writer).
 FOREIGN_WRITER_PREFIXES = ("switch.omnibattery",)

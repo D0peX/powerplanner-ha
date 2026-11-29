@@ -259,6 +259,13 @@
           "active": "Active (control the battery)"
         }
       },
+      "efficiency_source": {
+        "name": "Efficiency source",
+        "state": {
+          "measured": "Measured (setting as fallback)",
+          "manual": "Manual (use setting)"
+        }
+      },
       "controller_response": {
         "name": "Controller response",
         "state": {

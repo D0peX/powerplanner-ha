@@ -111,7 +111,7 @@ SENSORS: tuple[PPSensorDescription, ...] = (
         attrs_fn=lambda s: {
             "measured_lifetime_uncorrected_pct": None if s.eta_measured_uncorrected is None
             else round(s.eta_measured_uncorrected * 100, 1),
-            "wear_ct_per_kwh": s.wear_ct, "min_margin_ct_per_kwh": s.min_margin_ct}),
+            "wear_ct_per_kwh": s.wear_ct, "min_margin_ct_per_kwh": s.min_margin_ct, **s.eta_info}),
     PPSensorDescription(
         key="standby_loss", translation_key="standby_loss", entity_category=EntityCategory.DIAGNOSTIC,
         device_class=SensorDeviceClass.POWER, native_unit_of_measurement=UnitOfPower.WATT,

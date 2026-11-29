@@ -8,7 +8,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import PowerplannerConfigEntry
-from .const import CONF_OPERATING_MODE, CONF_RESPONSE, DOMAIN, OPERATING_MODES, RESPONSES
+from .const import (CONF_ETA_SOURCE, CONF_OPERATING_MODE, CONF_RESPONSE, DOMAIN, ETA_SOURCES, OPERATING_MODES,
+                    RESPONSES)
 from .coordinator import PowerplannerCoordinator
 from .sensor import device_info
 
@@ -46,4 +47,5 @@ async def async_setup_entry(hass: HomeAssistant, entry: PowerplannerConfigEntry,
     async_add_entities([
         OptionSelect(c, CONF_OPERATING_MODE, OPERATING_MODES, "mdi:steering"),
         OptionSelect(c, CONF_RESPONSE, RESPONSES, "mdi:speedometer"),
+        OptionSelect(c, CONF_ETA_SOURCE, ETA_SOURCES, "mdi:sync"),
     ])

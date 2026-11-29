@@ -259,6 +259,13 @@
           "active": "Actief (stuurt de accu)"
         }
       },
+      "efficiency_source": {
+        "name": "Bron rendement",
+        "state": {
+          "measured": "Gemeten (instelling als terugval)",
+          "manual": "Handmatig (instelling)"
+        }
+      },
       "controller_response": {
         "name": "Reactie regelaar",
         "state": {

@@ -389,3 +389,45 @@ async def test_standby_loss_without_history_is_zero_and_says_so(hass: HomeAssist
     await _setup(hass)
     st = hass.states.get("sensor.powerplanner_standby_loss")
     assert float(st.state) == 0.0 and "not measured yet" in st.attributes["source"]
+
+
+async def test_efficiency_measured_from_counters_and_manual_override(hass: HomeAssistant, amsterdam,
+                                                                     monkeypatch) -> None:
+    """Counter + SOC history over the window gives the round trip; `manual` keeps the setting."""
+    from homeassistant.core import State
+
+    from custom_components.powerplanner.coordinator import PowerplannerCoordinator
+
+    b = marstek_battery("m1")
+    now = dt_util.utcnow()
+    t0 = now - timedelta(days=9)
+    e = 0.88 ** 0.5
+    ch, dis = 30.0, 24.0
+    end_kwh = 2.0 + ch * e - dis / e  # no idle stretch -> standby 0 W, nothing subtracted
+
+    def fake_history(self, start, end, entity_ids):
+        def pts(eid, a, z):
+            return [State(eid, f"{a:.4f}", last_changed=t0), State(eid, f"{z:.4f}", last_changed=now)]
+        return {b["soc"]: pts(b["soc"], 2.0 / 5.12 * 100, end_kwh / 5.12 * 100),
+                b["charge_counter"]: pts(b["charge_counter"], 164.0, 164.0 + ch),
+                b["discharge_counter"]: pts(b["discharge_counter"], 141.0, 141.0 + dis),
+                b["power"]: [State(b["power"], "500", last_changed=t0)]}
+
+    monkeypatch.setattr(PowerplannerCoordinator, "_history", fake_history)
+    _register_tibber(hass)
+    _marstek_states(hass, "m1")
+    _other_states(hass)
+    entry = await _setup(hass)
+    eff = hass.states.get("sensor.powerplanner_efficiency")
+    assert float(eff.state) == pytest.approx(88.0, abs=0.1)
+    assert eff.attributes["source"] == "measured" and eff.attributes["setting_pct"] == 85.0
+    coord = entry.runtime_data
+    assert coord.spec.eta_rt == pytest.approx(0.88, abs=0.001)
+
+    await hass.services.async_call("select", "select_option", {
+        "entity_id": "select.powerplanner_efficiency_source", "option": "manual"}, blocking=True)
+    await coord.async_refresh()
+    await hass.async_block_till_done()
+    eff = hass.states.get("sensor.powerplanner_efficiency")
+    assert float(eff.state) == 85.0 and eff.attributes["source"] == "setting (manual)"
+    assert eff.attributes["measured_pct"] == pytest.approx(88.0, abs=0.1)  # still shown
