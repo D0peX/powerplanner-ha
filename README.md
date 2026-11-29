@@ -75,16 +75,18 @@ battery, including wear:
 | Rules | Plan executed as fixed power | Windows + follow the meter | Perfect load foresight (upper bound) |
 |---|---|---|---|
 | 2026 (netting) | EUR 89 | EUR 91 | EUR 84 (earlier run at 83 % efficiency) |
-| 2027 (no netting) | EUR 138 | **EUR 182** | EUR 202 |
+| 2027 (no netting) | EUR 137 | **EUR 180** | EUR 199 |
 
 - From 2027 the battery mainly stores solar: an exported kWh earns about 3 ct, a stored one
-  avoids about 23 ct. The end of netting costs this household about EUR 232 over these 10
-  months without a battery.
+  avoids about 23 ct. Without a battery, the end of netting costs this household about
+  EUR 180 over these 10 months (EUR 1038 -> 1217).
 - With fixed power per quarter, 87 kWh of battery energy would have gone to the grid. Following
   the meter: none.
 - The remaining gap to perfect foresight (about EUR 20) is forecast quality.
-- Caveats: 2026 prices and the 2026 energy tax (9.16 ct excl. VAT) are used for 2027; the
-  published 2027 rate is not yet in the backtest. Hourly data hides what happens within a
+- 2027 rules as Tibber describes them: export earns the quarter market price (plus VAT on the
+  net invoice), no energy tax, no fees, no feed-in costs. Energy tax 2027: 8.80 ct excl. VAT,
+  the provisional rate (final in December 2026; editable).
+- Caveats: 2026 market prices stand in for 2027. Hourly data hides what happens within a
   quarter.
 
 ## What you see in Home Assistant
@@ -173,7 +175,8 @@ Setup detects known connectors and fills in the entities:
 - **Solar:** Forecast.Solar (remaining today, tomorrow, peak times).
 - **Tariff regime:** NL automatic (netting until 31 Dec 2026, market-price export from
   1 Jan 2027), NL without netting (to see the 2027 behaviour now), export equal to import, or
-  export worth nothing. Supplier fee, energy tax, VAT and feed-in cost are editable.
+  export worth nothing. Supplier fee, energy tax 2026 and 2027, VAT and feed-in cost are
+  editable.
 
 ## Development
 

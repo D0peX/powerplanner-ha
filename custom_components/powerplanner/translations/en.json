@@ -88,21 +88,23 @@
           "max_soc_pct": "Maximum SOC",
           "tariff_mode": "Tariff regime",
           "purchase_fee_ct": "Supplier fee on import (excl. VAT)",
-          "energy_tax_ct": "Energy tax (excl. VAT)",
+          "energy_tax_ct": "Energy tax 2026 (excl. VAT)",
           "vat_pct": "VAT",
           "export_vat": "VAT credited on export (from 2027)",
           "export_fee_ct": "Feed-in cost per exported kWh (excl. VAT)",
           "pv_p90_fraction": "Solar P90 as fraction of P50",
           "fallback_load_w": "Household load without history",
           "safe_mode": "Safe mode on missing data",
-          "window_tol_ct": "Window price tolerance"
+          "window_tol_ct": "Window price tolerance",
+          "energy_tax_2027_ct": "Energy tax from 2027 (excl. VAT)"
         },
         "data_description": {
           "wear_ct": "Example: EUR 1000 / (6000 cycles x 5.12 kWh x 0.9 x 0.92) = 4.0 ct. An upper bound if calendar ageing ends the battery first.",
           "min_margin_ct": "Hurdle per kWh after losses and wear. Default 3 ct.",
           "purchase_fee_ct": "Used to recover the market price from all-in prices, which sets the export price after netting ends. Check your invoice.",
-          "energy_tax_ct": "2026: 9.16 ct excl. VAT. Update when the 2027 rate is known.",
-          "window_tol_ct": "Quarters this close in price to the planned ones join a window, in which the battery follows the household load (no export) until the planned SOC is reached. Default 1 ct."
+          "energy_tax_ct": "2026: 9.161 ct excl. VAT.",
+          "window_tol_ct": "Quarters this close in price to the planned ones join a window, in which the battery follows the household load (no export) until the planned SOC is reached. Default 1 ct.",
+          "energy_tax_2027_ct": "Provisional 8.80 ct excl. VAT (Fiscale sleuteltabel 2027); final once the Belastingplan 2027 passes in December 2026."
         }
       }
     }
@@ -122,17 +124,20 @@
           "max_soc_pct": "Maximum SOC",
           "tariff_mode": "Tariff regime",
           "purchase_fee_ct": "Supplier fee on import (excl. VAT)",
-          "energy_tax_ct": "Energy tax (excl. VAT)",
+          "energy_tax_ct": "Energy tax 2026 (excl. VAT)",
           "vat_pct": "VAT",
           "export_vat": "VAT credited on export (from 2027)",
           "export_fee_ct": "Feed-in cost per exported kWh (excl. VAT)",
           "pv_p90_fraction": "Solar P90 as fraction of P50",
           "fallback_load_w": "Household load without history",
           "safe_mode": "Safe mode on missing data",
-          "window_tol_ct": "Window price tolerance"
+          "window_tol_ct": "Window price tolerance",
+          "energy_tax_2027_ct": "Energy tax from 2027 (excl. VAT)"
         },
         "data_description": {
-          "window_tol_ct": "Quarters this close in price to the planned ones join a window, in which the battery follows the household load (no export) until the planned SOC is reached. Default 1 ct."
+          "window_tol_ct": "Quarters this close in price to the planned ones join a window, in which the battery follows the household load (no export) until the planned SOC is reached. Default 1 ct.",
+          "energy_tax_ct": "2026: 9.161 ct excl. VAT.",
+          "energy_tax_2027_ct": "Provisional 8.80 ct excl. VAT (Fiscale sleuteltabel 2027); final once the Belastingplan 2027 passes in December 2026."
         }
       }
     }

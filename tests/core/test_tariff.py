@@ -13,9 +13,9 @@ UTC = timezone.utc
 
 
 def test_invoice_example_import_price():
-    # 8.18 market + 2.05 fee + 9.16 EB = 19.39 excl. VAT -> 23.46 incl. 21 %.
-    ts = datetime(2027, 5, 1, 12, tzinfo=UTC)
-    assert NL_DEFAULT.import_price(0.0818, ts) == pytest.approx(0.1939 * 1.21)
+    # Tibber example invoice (May 2026 rates): 8.18 market + 2.05 fee + 9.16 EB = 19.39 excl. VAT.
+    ts = datetime(2026, 5, 1, 12, tzinfo=UTC)
+    assert NL_DEFAULT.import_price(0.0818, ts) == pytest.approx(0.1939 * 1.21, abs=2e-5)
 
 
 def test_saldering_until_2026_market_export_from_2027():
@@ -56,3 +56,18 @@ def test_20_switch_inside_horizon_changes_decision():
     assert p.quarters[3].mode == Mode.IDLE          # netting: storing only loses efficiency
     assert p.quarters[5].mode == Mode.ABSORB_PV     # after switch: store instead of export
     assert timedelta(minutes=15) == QUARTER
+
+
+def test_energy_tax_per_year_and_2027_export_is_market_plus_vat():
+    from datetime import datetime, timezone
+    from core.tariff import EB_2026, EB_2027, nl_profile
+    p = nl_profile()
+    t26, t27 = datetime(2026, 6, 1, 12, tzinfo=timezone.utc), datetime(2027, 6, 1, 12, tzinfo=timezone.utc)
+    assert abs(p.import_price(0.0818, t26) - (0.0818 + 0.0205 + EB_2026) * 1.21) < 1e-12
+    assert abs(p.import_price(0.0818, t27) - (0.0818 + 0.0205 + EB_2027) * 1.21) < 1e-12
+    # Tibber example invoice: 145.81 kWh x 3.29 ct = EUR 4.79 credit excl. VAT, VAT on the net subtotal
+    assert abs(p.export_price(0.0329, t27) - 0.0329 * 1.21) < 1e-12
+    assert p.export_price(0.0329, t26) == p.import_price(0.0329, t26)  # netting in 2026
+    sim = nl_profile(netting_until_2027=False)  # 2027 rules now, 2026 tax until year end
+    assert abs(sim.market_from_import(sim.import_price(0.05, t26), t26) - 0.05) < 1e-12
+    assert abs(sim.export_price(0.05, t26) - 0.05 * 1.21) < 1e-12

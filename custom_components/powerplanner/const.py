@@ -19,7 +19,8 @@ CONF_EXPORT_MODE = "export_mode"        # v1 only (migrated to CONF_TARIFF_MODE)
 # Tariff (v2)
 CONF_TARIFF_MODE = "tariff_mode"        # nl_auto | nl_no_netting | equal | zero
 TARIFF_MODES = ["nl_auto", "nl_no_netting", "equal", "zero"]
-CONF_ENERGY_TAX_CT = "energy_tax_ct"    # excl. VAT
+CONF_ENERGY_TAX_CT = "energy_tax_ct"    # excl. VAT, until 31 Dec 2026
+CONF_ENERGY_TAX_2027_CT = "energy_tax_2027_ct"  # excl. VAT, from 1 Jan 2027
 CONF_PURCHASE_FEE_CT = "purchase_fee_ct"
 CONF_VAT_PCT = "vat_pct"
 CONF_EXPORT_VAT = "export_vat"
@@ -77,7 +78,8 @@ DEFAULTS = {
     CONF_PRICE_ATTR_TOMORROW: "raw_tomorrow",
     CONF_PRICES_ARE: "all_in",
     CONF_TARIFF_MODE: "nl_auto",
-    CONF_ENERGY_TAX_CT: 9.16,
+    CONF_ENERGY_TAX_CT: 9.161,
+    CONF_ENERGY_TAX_2027_CT: 8.80,  # provisional (Fiscale sleuteltabel 2027), final Dec 2026
     CONF_PURCHASE_FEE_CT: 2.05,
     CONF_VAT_PCT: 21.0,
     CONF_EXPORT_VAT: True,

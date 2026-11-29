@@ -26,7 +26,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
 from .const import (
-    CONF_BATTERIES, CONF_DOD, CONF_ENERGY_TAX_CT, CONF_ETA_RT, CONF_EXPORT_COUNTERS,
+    CONF_BATTERIES, CONF_DOD, CONF_ENERGY_TAX_CT, CONF_ENERGY_TAX_2027_CT, CONF_ETA_RT, CONF_EXPORT_COUNTERS,
     CONF_EXPORT_FEE_CT, CONF_EXPORT_POWER, CONF_EXPORT_VAT, CONF_FALLBACK_LOAD_W,
     CONF_IMPORT_COUNTERS, CONF_MAX_CHARGE_W, CONF_MAX_DISCHARGE_W, CONF_MAX_SOC,
     CONF_MIN_MARGIN_CT, CONF_MIN_SOC, CONF_PRICE_ATTR_TODAY, CONF_PRICE_ATTR_TOMORROW,
@@ -110,7 +110,8 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
             energy_tax=float(c[CONF_ENERGY_TAX_CT]) / 100, purchase_fee=float(c[CONF_PURCHASE_FEE_CT]) / 100,
             vat=float(c[CONF_VAT_PCT]) / 100, export_vat=bool(c[CONF_EXPORT_VAT]),
             export_fee=float(c[CONF_EXPORT_FEE_CT]) / 100,
-            netting_until_2027=c[CONF_TARIFF_MODE] != "nl_no_netting", tz=hass.config.time_zone)
+            netting_until_2027=c[CONF_TARIFF_MODE] != "nl_no_netting", tz=hass.config.time_zone,
+            energy_tax_2027=float(c[CONF_ENERGY_TAX_2027_CT]) / 100)
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
         self._prices: list[tuple[datetime, float]] = []
         self._prices_fetched: datetime | None = None

@@ -132,8 +132,18 @@ announced change; verify against a real 2027 invoice and the official tax rates)
 - VAT is calculated on the net invoice subtotal (the example shows VAT rising from 3.86 to 6.67
   because less is credited). Treat VAT on export as a configurable flag and do not guess; test
   against a real 2027 invoice.
-- Possible feed-in costs ("terugleverkosten") charged by the supplier: unverified for Tibber.
-  Model as an optional per-kWh export fee in the tariff profile.
+- Feed-in costs ("terugleverkosten"): **none at Tibber from 2027** (Tibber support article
+  "Salderen vanaf 2027", read 29 Nov 2026: no feed-in costs; the current verkoopvergoeding of
+  EUR 0.0248/kWh incl. VAT = 2.05 ct excl. VAT disappears; export earns the actual quarter market
+  price without EB or fee). Other suppliers may charge them: optional per-kWh export fee.
+- Verified on the example invoice (May 2026 rates, 6 pages, image PDF): import 226.48 kWh at
+  8.18 market + 2.05 inkoopvergoeding + 9.16 EB (excl. VAT); export 145.81 kWh at -3.29 ct;
+  VAT 21 % on the net subtotal 43.91 - 4.79 - 7.36 = 31.76 -> 6.67. So the export credit lowers
+  the VAT base (export_vat=True) as long as the monthly subtotal stays positive.
+- Energy tax per year in the tariff profile: 2026 9.161 ct excl. VAT; 2027 **8.80 ct
+  provisional** (Fiscale sleuteltabel 2027, 15 Sep 2026; some sources say unchanged; final once
+  the Belastingplan 2027 passes the Eerste Kamer in Dec 2026). User knob `energy_tax_2027_ct`.
+  The "about EUR 0.11 per kWh" in the Tibber article is the 2026 EB incl. VAT (9.161 x 1.21).
 - **The market price can be negative:** exporting then costs money. Negative export price
   must be modelled (ABSORB_PV or curtail rather than export).
 - **Metering:** a Dutch 3-phase smart meter sums the phases instantaneously, so a single-phase
@@ -567,6 +577,8 @@ winter): EUR 3.67 vs 3.68, but fixed pushed 1.35 kWh battery energy to the grid,
 Window tolerance 0.5 / 1 / 2 ct: EUR 149.9 / 149.8 / 149.3 (insensitive; 1 ct kept).
 Without a PV forecast the fixed plan misses most PV; opportunistic absorb recovers ~EUR 33 of
 the ~EUR 59 forecast gap. Remaining gap to oracle ~EUR 20: forecast quality (roadmap 4).
+Rerun with EB 2027 = 8.80 ct (29 Nov): no battery EUR 1217 (2026 rules EUR 1038), fixed EUR 136.9,
+follow EUR 180.0, oracle follow EUR 199.3.
 Quarter data cannot show within-quarter effects (heat-pump cycling while discharging at fixed
 power exports for minutes); raw P1 history is needed for that.
 
@@ -642,11 +654,10 @@ license MIT; billing per quarter (EPEX); `git init` only once the foundation is 
 Still open:
 - Calendar warranty (years, end-of-life capacity) of the Venus E 3.0, to judge whether wear is
   cycle- or calendar-limited.
-- Feed-in costs ("terugleverkosten") from the supplier?
 - Are the Marstek lifetime counters AC or DC side?
 - What does the device do when RS485 control is disabled with work mode `manual` (schedule 43100-43129 contents)?
 - When can the old EMS (OmniBattery) be disabled for active control?
-- Exact 2027 energy tax per kWh and whether VAT is netted on feed-in (confirm with a real
-  invoice after January)?
+- Final 2027 energy tax (provisional 8.80 ct excl. VAT; check in Dec 2026) and VAT on export
+  when the monthly subtotal turns negative (confirm with a real invoice after January).
 - Strategy label set (section 3).
 - Cheapest "safe mode" preference: SELF_CONSUME or IDLE?

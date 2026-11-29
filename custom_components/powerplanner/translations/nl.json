@@ -88,21 +88,23 @@
           "max_soc_pct": "Maximale SOC",
           "tariff_mode": "Tariefregime",
           "purchase_fee_ct": "Inkoopvergoeding leverancier (excl. btw)",
-          "energy_tax_ct": "Energiebelasting (excl. btw)",
+          "energy_tax_ct": "Energiebelasting 2026 (excl. btw)",
           "vat_pct": "Btw",
           "export_vat": "Btw verrekend over teruglevering (vanaf 2027)",
           "export_fee_ct": "Terugleverkosten per kWh (excl. btw)",
           "pv_p90_fraction": "Zon P90 als fractie van P50",
           "fallback_load_w": "Huisverbruik zonder historie",
           "safe_mode": "Veilige modus bij ontbrekende data",
-          "window_tol_ct": "Prijstolerantie van een venster"
+          "window_tol_ct": "Prijstolerantie van een venster",
+          "energy_tax_2027_ct": "Energiebelasting vanaf 2027 (excl. btw)"
         },
         "data_description": {
           "wear_ct": "Voorbeeld: EUR 1000 / (6000 cycli x 5,12 kWh x 0,9 x 0,92) = 4,0 ct. Een bovengrens als veroudering in jaren de accu eerder beëindigt.",
           "min_margin_ct": "Drempel per kWh na verlies en slijtage. Standaard 3 ct.",
           "purchase_fee_ct": "Hiermee wordt de marktprijs uit all-in prijzen teruggerekend; die bepaalt de terugleverprijs na het salderen. Controleer je factuur.",
-          "energy_tax_ct": "2026: 9,16 ct excl. btw. Aanpassen zodra het tarief voor 2027 bekend is.",
-          "window_tol_ct": "Kwartieren die zo dicht bij de geplande prijs liggen, horen bij een venster. Daarin volgt de accu het verbruik van het huis (geen teruglevering) tot het geplande laadniveau is bereikt. Standaard 1 ct."
+          "energy_tax_ct": "2026: 9,161 ct excl. btw.",
+          "window_tol_ct": "Kwartieren die zo dicht bij de geplande prijs liggen, horen bij een venster. Daarin volgt de accu het verbruik van het huis (geen teruglevering) tot het geplande laadniveau is bereikt. Standaard 1 ct.",
+          "energy_tax_2027_ct": "Voorlopig 8,80 ct excl. btw (Fiscale sleuteltabel 2027); definitief zodra het Belastingplan 2027 in december 2026 is aangenomen."
         }
       }
     }
@@ -122,17 +124,20 @@
           "max_soc_pct": "Maximale SOC",
           "tariff_mode": "Tariefregime",
           "purchase_fee_ct": "Inkoopvergoeding leverancier (excl. btw)",
-          "energy_tax_ct": "Energiebelasting (excl. btw)",
+          "energy_tax_ct": "Energiebelasting 2026 (excl. btw)",
           "vat_pct": "Btw",
           "export_vat": "Btw verrekend over teruglevering (vanaf 2027)",
           "export_fee_ct": "Terugleverkosten per kWh (excl. btw)",
           "pv_p90_fraction": "Zon P90 als fractie van P50",
           "fallback_load_w": "Huisverbruik zonder historie",
           "safe_mode": "Veilige modus bij ontbrekende data",
-          "window_tol_ct": "Prijstolerantie van een venster"
+          "window_tol_ct": "Prijstolerantie van een venster",
+          "energy_tax_2027_ct": "Energiebelasting vanaf 2027 (excl. btw)"
         },
         "data_description": {
-          "window_tol_ct": "Kwartieren die zo dicht bij de geplande prijs liggen, horen bij een venster. Daarin volgt de accu het verbruik van het huis (geen teruglevering) tot het geplande laadniveau is bereikt. Standaard 1 ct."
+          "window_tol_ct": "Kwartieren die zo dicht bij de geplande prijs liggen, horen bij een venster. Daarin volgt de accu het verbruik van het huis (geen teruglevering) tot het geplande laadniveau is bereikt. Standaard 1 ct.",
+          "energy_tax_ct": "2026: 9,161 ct excl. btw.",
+          "energy_tax_2027_ct": "Voorlopig 8,80 ct excl. btw (Fiscale sleuteltabel 2027); definitief zodra het Belastingplan 2027 in december 2026 is aangenomen."
         }
       }
     }

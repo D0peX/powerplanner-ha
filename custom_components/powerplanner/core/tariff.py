@@ -61,23 +61,29 @@ class TariffProfile:
 
 
 # Netherlands: saldering until 31 Dec 2026, market-price export from 1 Jan 2027.
-# EB 2027 is not known yet; the 2026 value is reused (configurable).
-NL_2026 = TariffPeriod(date(2026, 1, 1), energy_tax=0.0916, purchase_fee=0.0205, vat=0.21, netting=True)
-NL_2027 = TariffPeriod(date(2027, 1, 1), energy_tax=0.0916, purchase_fee=0.0205, vat=0.21, netting=False)
+# EB 2026: 0.09161 EUR/kWh excl. VAT. EB 2027: 0.0880 is the *provisional* rate from the
+# Fiscale sleuteltabel 2027 (15 Sep 2026); final once the Belastingplan 2027 passes (Dec 2026).
+# Export from 2027: market price only, no EB, no purchase/sales fee, no feed-in cost (Tibber
+# support article "Salderen vanaf 2027"); the example invoice puts VAT on the net subtotal, so
+# the export credit lowers the VAT base (export_vat=True).
+EB_2026 = 0.09161
+EB_2027 = 0.0880
+NL_2026 = TariffPeriod(date(2026, 1, 1), energy_tax=EB_2026, purchase_fee=0.0205, vat=0.21, netting=True)
+NL_2027 = TariffPeriod(date(2027, 1, 1), energy_tax=EB_2027, purchase_fee=0.0205, vat=0.21, netting=False)
 NL_DEFAULT = TariffProfile([NL_2026, NL_2027])
 
 
-def nl_profile(energy_tax: float = 0.0916, purchase_fee: float = 0.0205, vat: float = 0.21,
+def nl_profile(energy_tax: float = EB_2026, purchase_fee: float = 0.0205, vat: float = 0.21,
                export_vat: bool = True, export_fee: float = 0.0, netting_until_2027: bool = True,
-               tz: str = "Europe/Amsterdam") -> TariffProfile:
+               tz: str = "Europe/Amsterdam", energy_tax_2027: float = EB_2027) -> TariffProfile:
     """NL profile from user components (EUR/kWh excl. VAT).
 
+    energy_tax applies until 31 Dec 2026, energy_tax_2027 from 1 Jan 2027.
     netting_until_2027=True: saldering until 31 Dec 2026, market-price export from 1 Jan 2027.
     False: no netting at all (simulate the 2027 rules today).
     """
-    no_net = TariffPeriod(date(2027, 1, 1) if netting_until_2027 else date(2000, 1, 1), energy_tax,
-                          purchase_fee, vat, netting=False, export_fee=export_fee, export_vat=export_vat)
-    if not netting_until_2027:
-        return TariffProfile([no_net], tz)
-    net = TariffPeriod(date(2000, 1, 1), energy_tax, purchase_fee, vat, netting=True)
-    return TariffProfile([net, no_net], tz)
+    y27 = TariffPeriod(date(2027, 1, 1), energy_tax_2027, purchase_fee, vat, netting=False,
+                       export_fee=export_fee, export_vat=export_vat)
+    before = TariffPeriod(date(2000, 1, 1), energy_tax, purchase_fee, vat, netting=netting_until_2027,
+                          export_fee=export_fee, export_vat=export_vat)
+    return TariffProfile([before, y27], tz)

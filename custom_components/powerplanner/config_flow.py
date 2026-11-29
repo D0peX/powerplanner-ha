@@ -21,7 +21,7 @@ from homeassistant.helpers.selector import (BooleanSelector, EntitySelector, Ent
 from .connectors.presets import dsmr_meter, forecast_solar, marstek_battery, marstek_units
 from .const import (
     CONF_BATTERIES, CONF_BATTERY_PRESET, CONF_CAPACITY_KWH, CONF_CHARGE_COUNTER,
-    CONF_DISCHARGE_COUNTER, CONF_DOD, CONF_ENERGY_TAX_CT, CONF_ETA_RT, CONF_EXPORT_COUNTERS,
+    CONF_DISCHARGE_COUNTER, CONF_DOD, CONF_ENERGY_TAX_CT, CONF_ENERGY_TAX_2027_CT, CONF_ETA_RT, CONF_EXPORT_COUNTERS,
     CONF_EXPORT_FEE_CT, CONF_EXPORT_POWER, CONF_EXPORT_VAT, CONF_FALLBACK_LOAD_W,
     CONF_IMPORT_COUNTERS, CONF_IMPORT_POWER, CONF_MAX_CHARGE_ENTITY, CONF_MAX_CHARGE_W,
     CONF_MAX_DISCHARGE_ENTITY, CONF_MAX_DISCHARGE_W, CONF_MAX_SOC, CONF_METER_PRESET,
@@ -80,7 +80,8 @@ def economics_schema(c: dict[str, Any]) -> vol.Schema:
         _req(CONF_MAX_SOC, c): _num(50, 100, 1, "%"),
         _req(CONF_TARIFF_MODE, c): _select(TARIFF_MODES, CONF_TARIFF_MODE),
         _req(CONF_PURCHASE_FEE_CT, c): _num(0, 20, 0.01, "ct/kWh"),
-        _req(CONF_ENERGY_TAX_CT, c): _num(0, 30, 0.01, "ct/kWh"),
+        _req(CONF_ENERGY_TAX_CT, c): _num(0, 30, 0.001, "ct/kWh"),
+        _req(CONF_ENERGY_TAX_2027_CT, c): _num(0, 30, 0.001, "ct/kWh"),
         _req(CONF_VAT_PCT, c): _num(0, 30, 0.1, "%"),
         _req(CONF_EXPORT_VAT, c): BooleanSelector(),
         _req(CONF_EXPORT_FEE_CT, c): _num(0, 20, 0.01, "ct/kWh"),
