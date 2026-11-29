@@ -596,6 +596,19 @@ v0.4 (29 Nov 2026), phase B started: **active control behind an explicit switch.
 - Still unverified before relying on it: forcible-command expiry (watchdog) when HA crashes
   hard (no stop event), device response latency, minimum write interval / flash wear.
 
+TODO (agreed 29 Nov 2026): **generic battery-control connector.**
+- Interface `BatteryController`: `apply(watts, force)`, `stop()`, `release()`, `verify()`,
+  `missing_entities()`, `status()`. The coordinator only talks to this interface and picks the
+  implementation by `control["type"]` (now hard-wired to `MarstekController`).
+- Generic entity-mapping implementation: mode select with option names for stop / charge /
+  discharge, charge and discharge power numbers (or one signed number), optional "external
+  control" select, optional read-back sensors.
+- Per brand only a preset (entity mapping), like `marstek_control()`. Own implementation only
+  for different protocols (e.g. a command timeout that must be re-sent).
+- Proposal (maintainer decides): active control without read-back is allowed with a visible
+  warning on `sensor.powerplanner_control`; presets for known brands keep read-back required.
+- Do after the Marstek has run actively for a few evenings.
+
 Known gaps (next steps):
 - Load profile is net load (PV of past days included), PV forecast is subtracted again:
   underestimates daytime load on sunny days. Planned discharge shows ~922 W instead of 1000 W
