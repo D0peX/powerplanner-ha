@@ -631,6 +631,28 @@ TODO (agreed 29 Nov 2026): **generic battery-control connector.**
   warning on `sensor.powerplanner_control`; presets for known brands keep read-back required.
 - Do after the Marstek has run actively for a few evenings.
 
+v0.4.1 (29 Nov 2026):
+- **README example days** (`tools/examples.py`, charts by `tools/readme_charts.py` into
+  `docs/img/`, light + dark): thin margin, two peaks (40/60/87 ct), sunny 2027 day, negative
+  prices. `tests/tools/test_examples.py` asserts what the README says. Found while building
+  them: on a negative-price day the battery can only free what the house uses before noon
+  (no grid discharge), so most surplus is still exported at a negative price; curtailment is
+  the missing lever. `HOLD_FOR_LATER_PEAK` is shown between quarters of *equal* price (reason
+  text wrong, outcome equal). Charging on a flat-price night happens as late as possible
+  (good for PV, fragile if charging is slower than planned): proposal, tie-break early before
+  a grid peak, late when PV comes in between.
+- **Outdoor temperature** (`core/temperature.py`, backtest `--temp`): daily net load vs
+  heating degree days (base 16 C) on `sensor.openweathermap_temperature`, Jan-Nov 2026:
+  2.7 kWh per degree day, R^2 0.79. A rolling 28-day fit (self-disabling without a usable fit)
+  improves the forecast in the heating season (hourly MAE -10 %, daily error -26 % Jan-Mar) and is
+  neutral in summer, but **changes the money by nothing**: 2027 follow EUR 179.25 vs 179.99,
+  2026 EUR 90.08 vs 90.60, Nov unchanged (oracle temperature, so an upper bound). Reason: in
+  winter the peak load exceeds what a 1000 W / 4.5 kWh battery can deliver anyway; in summer
+  the fit is off. Not wired into HA. Revisit for flex loads (heat pump shifting) or a bigger
+  battery.
+- Marstek controller: RS485 enable is re-sent only after `VERIFY_AFTER_S`, not on every
+  follower step while the read-back still lags (was a write every 5 s for up to 30 s).
+
 Known gaps (next steps):
 - Load profile is net load (PV of past days included), PV forecast is subtracted again:
   underestimates daytime load on sunny days. Planned discharge shows ~922 W instead of 1000 W

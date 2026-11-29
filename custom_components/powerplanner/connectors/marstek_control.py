@@ -56,6 +56,7 @@ class UnitState:
     power: int | None = None  # last written power (W, absolute)
     written_at: datetime | None = None
     power_at: datetime | None = None
+    rs485_at: datetime | None = None  # last RS485-enable write (read-back lags up to 30 s)
     mismatches: int = 0
 
 
@@ -120,8 +121,11 @@ class MarstekController:
         c, s = u.control, u.state
         mode = "discharge" if w > 0.5 else ("charge" if w < -0.5 else "stop")
         power = int(round(abs(w))) if mode != "stop" else 0
-        if mode != "stop" and _num(self.hass, c["rb_rs485"]) != RS485_ENABLE:
+        if mode != "stop" and _num(self.hass, c["rb_rs485"]) != RS485_ENABLE and (
+                force or s.rs485_at is None or (now - s.rs485_at).total_seconds() >= VERIFY_AFTER_S):
+            # Re-send only after the read-back had time to catch up, not on every follower step.
             await self._select(c["rs485"], "enable")
+            s.rs485_at = now
         direction_change = mode != s.mode
         if mode != "stop" and (force or direction_change or s.power is None or (
                 abs(power - s.power) >= 1 and (s.power_at is None or

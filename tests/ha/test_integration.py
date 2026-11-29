@@ -319,6 +319,7 @@ async def test_active_mode_writes_discharge_to_marstek_and_stops_on_unload(hass,
     assert (c["rs485"], "enable") in writes
     assert (c["discharge_power"], 1000) in writes  # 1200 W load, capped at 1000 W
     assert writes[-1] == (c["forcible"], "discharge")
+    assert writes.count((c["rs485"], "enable")) == 1, "no RS485 re-send while the read-back lags"
     assert hass.states.get("sensor.powerplanner_control").state == "active"
 
     writes.clear()

@@ -21,7 +21,7 @@ import math
 import sys
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Optional, Sequence
 from zoneinfo import ZoneInfo
@@ -31,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "custom_components"
 from core.dispatch import dispatch_for, execute_fixed, execute_quarter, windows  # noqa: E402
 from core.economics import StoredCostTracker  # noqa: E402
 from core.forecast import build_load_profile  # noqa: E402
+from core.temperature import fit_degree_days, hdd  # noqa: E402
 from core.models import QUARTER, BatterySpec, Interval, PlannerConfig  # noqa: E402
 from core.planner import plan  # noqa: E402
 from core.tariff import NL_2026, NL_2027, TariffPeriod, TariffProfile  # noqa: E402
@@ -127,12 +128,18 @@ def hourly_net_load(rows: List[Row]) -> List[tuple]:
 class Forecaster:
     """Live-like net-load forecast: median per local hour over the previous `days` days."""
 
-    def __init__(self, rows: List[Row], days: int = 7):
+    def __init__(self, rows: List[Row], days: int = 7, temp: Optional[dict] = None):
         self.hourly = hourly_net_load(rows)
         self.days = days
         self.fallback = sum(r.net_load for r in rows) / len(rows)
         self._key = None
         self._profile = None
+        # Optional outdoor temperature per UTC hour (degree-day correction, core/temperature.py).
+        # The actual temperature stands in for the weather forecast (oracle temperature).
+        self.temp = temp or {}
+        self._fit = None
+        self._hdd_ref = 0.0
+        self.corrected = 0
 
     def profile(self, now: datetime):
         key = (now.astimezone(TZ).date(), now.astimezone(TZ).hour // 6)  # refresh every 6 h, like live
@@ -140,17 +147,39 @@ class Forecaster:
             lo = now - timedelta(days=self.days)
             self._profile = build_load_profile([(t, v) for t, v in self.hourly if lo <= t < now - timedelta(hours=1)], TZ)
             self._key = key
+            if self.temp:
+                self._refit(now)
         return self._profile
+
+    def _refit(self, now: datetime) -> None:
+        today = now.astimezone(TZ).date()
+        load_d: dict = defaultdict(float)
+        hdd_d: dict = defaultdict(list)
+        for t, v in self.hourly:
+            d = t.astimezone(TZ).date()
+            if today - timedelta(days=28) <= d < today and t in self.temp:
+                load_d[d] += v
+                hdd_d[d].append(hdd(self.temp[t]))
+        daily = [(d, load_d[d], sum(h) / len(h)) for d, h in hdd_d.items() if len(h) >= 23]
+        self._fit = fit_degree_days(daily)
+        lo = now - timedelta(days=self.days)
+        ref = [hdd(v) for t, v in self.temp.items() if lo <= t < now]
+        self._hdd_ref = sum(ref) / len(ref) if ref else 0.0
 
     def interval(self, r: Row, now: datetime) -> Interval:
         prof = self.profile(now)
         n = prof.quarter_kwh(r.ts, TZ, self.fallback) if prof else self.fallback
+        t_h = self.temp.get(r.ts.replace(minute=0))
+        if self._fit is not None and t_h is not None:
+            n += self._fit.hourly_correction_kwh(hdd(t_h), self._hdd_ref) / 4
+            self.corrected += 1
         return Interval(r.ts, r.p_imp, r.p_exp, load_kwh=max(n, 0.0), pv_kwh=0.0)
 
 
 def run(rows: List[Row], bat: BatterySpec, cfg: PlannerConfig, start_soc: Optional[float],
         publish_hour: int, out_csv: Optional[str] = None, replan_every: int = 1,
-        load: str = "oracle", execution: str = "fixed", tol: float = 0.01) -> dict:
+        load: str = "oracle", execution: str = "fixed", tol: float = 0.01,
+        temp: Optional[dict] = None) -> dict:
     """load: oracle (perfect net-load foresight) | forecast (7-day median per hour, like live).
     execution: fixed (plan power as setpoint) | follow (windows + budget, follow the real load)."""
     if start_soc is None and rows[0].soc_pct is not None:
@@ -162,7 +191,7 @@ def run(rows: List[Row], bat: BatterySpec, cfg: PlannerConfig, start_soc: Option
     group = "day" if (rows[-1].ts - rows[0].ts).days <= 62 else "month"
     daily: dict = defaultdict(lambda: [0.0, 0.0, 0.0])  # baseline, recorded, powerplanner (incl. wear)
     tracker = StoredCostTracker.with_initial(bat.eta_rt, soc - bat.e_min, sum(r.p_imp for r in rows) / len(rows))
-    fc = Forecaster(rows) if load == "forecast" else None
+    fc = Forecaster(rows, temp=temp) if load == "forecast" else None
     sim_cost = sim_wear = sim_dis = sim_ch = 0.0
     batt_to_grid = grid_to_batt_unplanned = 0.0
     switches = 0
@@ -303,6 +332,22 @@ def report(res: dict, bat: BatterySpec, cfg: PlannerConfig) -> str:
     return "\n".join(lines)
 
 
+def read_temp(path: str) -> dict:
+    """Hourly outdoor temperature keyed by UTC hour start."""
+    out = {}
+    with open(path, newline="") as f:
+        for r in csv.DictReader(f):
+            v = r.get("mean")
+            if v in (None, "", "None"):
+                continue
+            if r.get("start_utc_ms"):
+                ts = datetime.fromtimestamp(int(r["start_utc_ms"]) / 1000, timezone.utc)
+            else:
+                ts = datetime.fromisoformat(r["ts"]).astimezone(timezone.utc)
+            out[ts.replace(minute=0, second=0, microsecond=0)] = float(v)
+    return out
+
+
 def main(argv: Optional[Sequence[str]] = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("input")
@@ -332,6 +377,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     ap.add_argument("--execution", choices=["fixed", "follow"], default="fixed",
                     help="fixed: plan power as setpoint; follow: windows + budget, follow the real load")
     ap.add_argument("--tol", type=float, default=0.01, help="window price tolerance EUR/kWh (follow)")
+    ap.add_argument("--temp", help="CSV with hourly outdoor temperature (start_utc_ms or ts, mean): "
+                    "degree-day correction of the load forecast")
     a = ap.parse_args(argv)
     bat = BatterySpec(a.capacity, a.min_soc, a.max_soc, a.max_charge_w, a.max_discharge_w, a.eta, a.wear)
     cfg = PlannerConfig(min_margin_eur_per_kwh=a.min_margin)
@@ -339,7 +386,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     print(f"Scenario: {a.scenario}" + (f" (export VAT {'off' if a.no_export_vat else 'on'}, "
                                         f"fee {a.export_fee * 100:.1f} ct)" if a.scenario == "nl2027" else ""))
     print(report(run(rows, bat, cfg, a.start_soc, a.publish_hour, a.out, a.replan_every,
-                     a.load, a.execution, a.tol), bat, cfg))
+                     a.load, a.execution, a.tol, read_temp(a.temp) if a.temp else None), bat, cfg))
 
 
 if __name__ == "__main__":

@@ -66,6 +66,78 @@ Why not just send the planned power per quarter? The forecast is never exact. A 
 exports whenever the real load is lower, and on a plateau of similar prices the plan scatters
 single quarters. Following the meter inside a window avoids both.
 
+## Example days
+
+Four days that the test suite checks (`tests/tools/test_examples.py`), so these pictures show
+what the planner really does. Prices are all-in import prices; export follows the Dutch
+tariff of the date. Battery: 5.12 kWh, 12 % floor, 1500 W charge, 1000 W discharge, 85 %
+round trip, wear 4 ct/kWh, minimum margin 3 ct.
+
+How to read them:
+
+- **Top panel, prices:** import price, export price, and **stored value**, the price one more
+  kWh in the battery is worth from that moment on. The battery discharges when the import
+  price minus wear is above the stored value, and charges when the price after losses is
+  below it.
+- **Middle panel, power:** the bars are the plan. Inside a shaded window the controller
+  follows the real meter instead, so live it covers the actual load and not exactly the bar.
+- **Bottom panel:** the energy stored in the battery.
+
+**1. Thin margin: do nothing, and say why.** The cheapest quarter is 33 ct and the dearest
+41 ct. After losses and wear, moving a kWh would lose money. The battery stays idle and every
+quarter carries the reason with the numbers, so you can tell "correct" from "broken".
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/example_thin_margin_dark.png">
+  <img alt="Thin-margin day: prices between 33 and 41 ct, battery idle all day with reason IDLE_MARGIN_TOO_LOW" src="docs/img/example_thin_margin_light.png">
+</picture>
+
+**2. Two peaks: use the morning peak too, refill in between.** The day costs 40 ct, except
+60 ct from 07:00 to 09:00 and 87 ct from 17:00 to 21:00. A kWh charged at 40 ct costs
+40 / 0.85 + 4 = 51 ct when delivered, so both peaks pay.
+- It charges just before 07:00, empties in the morning peak and refills in the afternoon
+  (as late as possible, so solar gets the first chance).
+- In the evening the 1000 W limit sets the pace, not the battery size.
+- Without the cheap afternoon it would keep the morning charge for 17:00.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/example_two_peaks_dark.png">
+  <img alt="Two-peak day: charge before 07:00, discharge 07-09, recharge in the afternoon, discharge 17-21" src="docs/img/example_two_peaks_light.png">
+</picture>
+
+**3. Sunny day after netting ends.** From 2027 export earns the market price (6-14 ct here)
+while import costs 19-32 ct.
+- The battery covers the night, then lets the small morning surplus go: exporting at 14 ct
+  beats storing it, because a cheaper surplus at 6 ct follows.
+- It fills from the midday surplus and covers the evening. It never charges from the grid and
+  never discharges into it.
+- What is left at midnight is kept on purpose. At 00:00 tomorrow's prices are unknown; at
+  15:00 they arrive and the next plan spends it in the night.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/example_solar_2027_dark.png">
+  <img alt="Sunny 2027 day: battery fills from midday solar surplus and covers the evening load" src="docs/img/example_solar_2027_light.png">
+</picture>
+
+**4. Negative prices at noon.** From 11:00 to 15:00 the market price is below zero, so
+exporting costs 5 ct/kWh.
+- The battery starts full and covers the night and morning load to make room
+  (`FREE_CAPACITY_FOR_NEG_PRICE`).
+- It absorbs during the negative hours and is full again for the evening.
+- Its stored value drops below zero in the morning. One more kWh in the battery would push
+  one more kWh of noon surplus out at -5 ct.
+- **Honest limit:** the house only takes about 1.3 kWh before noon, and the battery never
+  discharges into the grid, so 7 kWh of surplus still goes out at a negative price. Only
+  curtailing the solar inverter avoids that, which is not supported yet.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/example_negative_prices_dark.png">
+  <img alt="Negative-price day: battery discharges into night load, absorbs solar during negative prices, discharges in the evening" src="docs/img/example_negative_prices_light.png">
+</picture>
+
+Regenerate the pictures after a planner change: `python -m tools.readme_charts` (needs
+matplotlib).
+
 ## What it is worth (backtest, example household)
 
 Netherlands, Tibber, 4 kWp PV, heat pump, 5.12 kWh battery, Jan-Oct 2026 hourly data,
