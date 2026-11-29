@@ -83,8 +83,9 @@ battery, including wear:
 - With fixed power per quarter, 87 kWh of battery energy would have gone to the grid. Following
   the meter: none.
 - The remaining gap to perfect foresight (about EUR 20) is forecast quality.
-- Caveats: 2026 prices used for 2027, the 2027 energy tax is not yet known, and hourly data
-  hides what happens within a quarter.
+- Caveats: 2026 prices and the 2026 energy tax (9.16 ct excl. VAT) are used for 2027; the
+  published 2027 rate is not yet in the backtest. Hourly data hides what happens within a
+  quarter.
 
 ## What you see in Home Assistant
 
@@ -179,8 +180,8 @@ Setup detects known connectors and fills in the entities:
 ```
 python -m venv .venv && .venv/bin/pip install pytest                    # core tests
 .venv/bin/python -m pytest
-python3.14 -m venv .venv-ha && .venv-ha/bin/pip install pytest-homeassistant-custom-component
-.venv-ha/bin/python -m pytest                                             # core + HA tests
+python3.14 -m venv .venv-ha && .venv-ha/bin/pip install pytest-homeassistant-custom-component pyyaml
+.venv-ha/bin/python -m pytest                    # core + HA tests (+ dashboard JS if node is installed)
 python -m tools.backtest QUARTERS.csv --scenario nl2027 --load forecast --execution follow
 ```
 

@@ -510,7 +510,8 @@ price with the NL_2026 components, with 2027 rules (no netting, export = market 
   modelled). Export without VAT credit: gain EUR 199.
 - Payback at ~EUR 230/year (2027): ~4-5 years on EUR 1000. Cycling ~250/year: calendar-limited
   rather than cycle-limited (section 2, wear).
-- Caveats: 2026 prices as proxy for 2027, EB 2027 unknown, perfect load/PV foresight, 5-day
+- Caveats: 2026 prices as proxy for 2027, EB 2026 used (the 2027 rate is published, Tibber
+  support article "Salderen vanaf 2027"; not yet entered: the page refuses automated fetches), perfect load/PV foresight, 5-day
   price gap in Feb skipped.
 
 HA layer v0.1 (28 Nov 2026), **shadow only**: config flow (prices -> battery -> grid -> solar ->
@@ -595,6 +596,15 @@ v0.4 (29 Nov 2026), phase B started: **active control behind an explicit switch.
   (config entry v3 migrates).
 - Still unverified before relying on it: forcible-command expiry (watchdog) when HA crashes
   hard (no stop event), device response latency, minimum write interval / flash wear.
+
+Test environments (29 Nov 2026): `.venv` (Python 3.9, core), `.venv-ha` (3.13, HA 2026.2 harness),
+`.venv-ha314` (Python 3.14, pytest-homeassistant-custom-component 0.13.375 = HA 2026.10.4, the
+newest harness on PyPI; 94 tests pass). `tests/docs` runs the dashboard's apexcharts
+data_generators in node (ARM Homebrew node; the x86 one in /usr/local does not run).
+Raw P1 history (DSMR power ~every 2 s, battery AC power, SOC, counters) for 19-29 Nov 2026 is in
+`fixtures/raw/p1/` (gitignored), fetched read-only via `/api/history/period`; basis for a
+within-quarter backtest (heat-pump cycling vs fixed power). The recorder keeps 10 days: fetch
+again before it is purged.
 
 TODO (agreed 29 Nov 2026): **generic battery-control connector.**
 - Interface `BatteryController`: `apply(watts, force)`, `stop()`, `release()`, `verify()`,
