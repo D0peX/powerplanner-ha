@@ -58,6 +58,7 @@ class Dispatch:
     power_w: float  # fixed: planned power (+ discharge); follow: max power in that direction
     limit_kwh: Optional[float]  # follow discharge: floor; follow absorb: ceiling; fixed: planned SOC end
     window: Optional[Window] = None
+    note: str = ""  # idle quarters: what happens to unforecast PV surplus, and why
 
 
 def windows(plan: Plan, intervals: Sequence[Interval], battery: BatterySpec,
@@ -145,10 +146,19 @@ def dispatch_for(plan: Plan, wins: Sequence[Window], index: int, battery: Batter
         return Dispatch(q.mode, True, q.power_w, q.soc_end_kwh)
     if intervals is not None:
         iv = next((i for i in intervals if i.start == q.start), None)
-        if iv is not None and iv.p_exp < q.stored_value_eur_per_kwh * battery.eta_rt:
-            neg_ahead = any(i.p_exp < 0 for i in intervals if i.start > q.start)
-            ceiling = q.soc_end_kwh if neg_ahead else battery.e_max
-            return Dispatch(Mode.IDLE, True, -battery.max_charge_w, ceiling)
+        if iv is not None:
+            worth = q.stored_value_eur_per_kwh * battery.eta_rt
+            calc = (f"stored value {q.stored_value_eur_per_kwh * 100:.1f} ct x eta {battery.eta_rt:.2f}"
+                    f" = {worth * 100:.1f} ct")
+            if iv.p_exp < worth:
+                neg_ahead = any(i.p_exp < 0 for i in intervals if i.start > q.start)
+                ceiling = q.soc_end_kwh if neg_ahead else battery.e_max
+                note = f"PV surplus is stored: export {iv.p_exp * 100:.1f} ct < {calc}"
+                if neg_ahead:
+                    note += f", only up to {ceiling:.2f} kWh (negative export prices ahead)"
+                return Dispatch(Mode.IDLE, True, -battery.max_charge_w, ceiling, note=note)
+            return Dispatch(Mode.IDLE, False, 0.0, None,
+                            note=f"PV surplus is exported: export {iv.p_exp * 100:.1f} ct >= {calc}")
     return Dispatch(Mode.IDLE, False, 0.0, None)
 
 

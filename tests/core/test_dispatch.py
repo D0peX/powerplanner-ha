@@ -97,6 +97,7 @@ def test_idle_quarter_absorbs_unforecast_pv_when_worth_it():
     p = plan(ivs, bat, bat.e_min + 1.0, CFG)
     d = dispatch_for(p, windows(p, ivs, bat, 0.03), 2, bat, ivs)
     assert d.follow and d.power_w < 0 and d.limit_kwh == bat.e_max
+    assert d.note.startswith("PV surplus is stored: export 3.0 ct < stored value")
     inp, out = execute_quarter(d, -0.3, bat.e_min + 1.0, bat)  # unexpected 0.3 kWh surplus
     assert abs(inp - 0.3) < 1e-9 and out == 0.0
     assert execute_quarter(d, 0.2, bat.e_min + 1.0, bat) == (0.0, 0.0)  # no surplus: nothing
@@ -109,3 +110,6 @@ def test_no_opportunistic_absorb_when_export_pays_more():
     p = plan(ivs, bat, bat.e_min + 1.0, CFG)
     d = dispatch_for(p, windows(p, ivs, bat, 0.03), 2, bat, ivs)
     assert not d.follow and d.power_w == 0
+    # The reason is visible, with the numbers (netting: export earns the import price).
+    assert d.note.startswith("PV surplus is exported: export 30.0 ct >= stored value")
+    assert f"x eta {bat.eta_rt:.2f}" in d.note

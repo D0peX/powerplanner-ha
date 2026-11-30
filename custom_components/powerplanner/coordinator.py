@@ -194,10 +194,14 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
                 p1 = imp - exp
                 sp = self.follower.update(d, p1, batt, soc)
                 w = d.window
-                new = {"watts": round(sp.watts), "reason": sp.reason, "p1_w": round(p1),
+                reason = sp.reason
+                if reason == "idle" and not d.follow and d.note and p1 < 0:
+                    reason = "export_better"  # surplus goes to the grid on purpose (d.note says why)
+                new = {"watts": round(sp.watts), "reason": reason, "p1_w": round(p1),
                        "battery_w": round(batt), "net_load_w": round(p1 + batt), "soc_kwh": round(soc, 3),
                        "limit_kwh": None if d.limit_kwh is None else round(d.limit_kwh, 2),
-                       "dispatch": d.mode.value, "window": None if w is None else w.to_dict()}
+                       "dispatch": d.mode.value, "window": None if w is None else w.to_dict(),
+                       "surplus": d.note or None}
         changed = new != self.setpoint
         if changed:
             self.setpoint = new
@@ -742,6 +746,8 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         state.dispatch = d
         state.mode, state.power_w, state.reason = d.mode.value, round(d.power_w), cur.reason
         state.explanation = cur.explanation
+        if d.window is None and d.note:
+            state.explanation = f"{cur.explanation}. {d.note}"
         if d.window is not None:
             w = d.window
             span = f"{w.start.astimezone(self.tz):%H:%M}-{w.end.astimezone(self.tz):%H:%M}"

@@ -150,7 +150,10 @@ announced change; verify against a real 2027 invoice and the official tax rates)
   battery needs no phase balancing; plan on the net P1 total. Import and export registers are
   separate and are **not** netted over time within a quarter: importing in minute 1 and
   exporting in minute 5 both count. After saldering this makes fast P1 tracking
-  (SELF_CONSUME) worth real money. (Phase summing: standard DSMR behaviour, verify on the meter.)
+  (SELF_CONSUME) worth real money. Phase summing verified on the reference meter (30 Nov 2026):
+  L1 exporting 30-120 W while L3 imported ~560 W for 8 minutes moved the export register by 0 Wh.
+  The DSMR per-phase `power_production` sensor shows such phase export; the follower must use the
+  netted total (P1 import - export), never the per-phase production.
 - Consequences for the planner:
   1. Value of a stored PV kWh used later = avoided import price (~23 ct) vs ~3 ct exported.
      ABSORB_PV and SELF_CONSUME dominate; grid-to-grid arbitrage becomes secondary. This is
@@ -702,6 +705,14 @@ v0.4.3 (29 Nov 2026): **measured round-trip efficiency** (`core/efficiency.py`),
   0.85 was the lumped value. Counters assumed AC side (unverified).
 - New users: neither standby nor efficiency needs to be known; both start at 0 W / setting and
   switch to measured values once the history allows.
+
+v0.4.4 (30 Nov 2026): idle quarters explain what happens to unforecast PV surplus
+(`Dispatch.note`, appended to `sensor.powerplanner_explanation`, `surplus` attribute on the
+setpoint, setpoint reason `export_better` while P1 exports on purpose), e.g. "PV surplus is
+exported: export 39.3 ct >= stored value 39.5 ct x eta 0.87 = 34.4 ct" (netting until 2027).
+First active morning (30 Nov): a Supervisor-user client (Node-RED or n8n add-on) set RS485 control
+to disable every 5 minutes (logbook `context_user_id`); the verify loop re-enabled it after
+10-20 s each time. Single-writer violation not caught by the `switch.omnibattery*` check.
 
 Known gaps (next steps):
 - Load profile is net load (PV of past days included), PV forecast is subtracted again:
