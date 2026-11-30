@@ -156,8 +156,8 @@ battery, including wear:
   the meter: none.
 - The remaining gap to perfect foresight (about EUR 20) is forecast quality.
 - 2027 rules as Tibber describes them: export earns the quarter market price (plus VAT on the
-  net invoice), no energy tax, no fees, no feed-in costs. Energy tax 2027: 8.80 ct excl. VAT,
-  the provisional rate (final in December 2026; editable).
+  net invoice), no energy tax, no fees, no feed-in costs. Energy tax 2027: 8.80 ct excl. VAT
+  (EUR 0.1065 incl. VAT, first band up to 10,000 kWh a year; editable).
 - Caveats: 2026 market prices stand in for 2027. Hourly data hides what happens within a
   quarter.
 

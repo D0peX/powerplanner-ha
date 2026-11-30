@@ -104,7 +104,7 @@
           "purchase_fee_ct": "Hiermee wordt de marktprijs uit all-in prijzen teruggerekend; die bepaalt de terugleverprijs na het salderen. Controleer je factuur.",
           "energy_tax_ct": "2026: 9,161 ct excl. btw.",
           "window_tol_ct": "Kwartieren die zo dicht bij de geplande prijs liggen, horen bij een venster. Daarin volgt de accu het verbruik van het huis (geen teruglevering) tot het geplande laadniveau is bereikt. Standaard 1 ct.",
-          "energy_tax_2027_ct": "Voorlopig 8,80 ct excl. btw (Fiscale sleuteltabel 2027); definitief zodra het Belastingplan 2027 in december 2026 is aangenomen."
+          "energy_tax_2027_ct": "8,80 ct excl. btw = EUR 0,1065 incl. 21% btw (eerste schijf, tot 10.000 kWh per jaar; leveranciersbericht nov 2026)."
         }
       }
     }
@@ -137,7 +137,7 @@
         "data_description": {
           "window_tol_ct": "Kwartieren die zo dicht bij de geplande prijs liggen, horen bij een venster. Daarin volgt de accu het verbruik van het huis (geen teruglevering) tot het geplande laadniveau is bereikt. Standaard 1 ct.",
           "energy_tax_ct": "2026: 9,161 ct excl. btw.",
-          "energy_tax_2027_ct": "Voorlopig 8,80 ct excl. btw (Fiscale sleuteltabel 2027); definitief zodra het Belastingplan 2027 in december 2026 is aangenomen."
+          "energy_tax_2027_ct": "8,80 ct excl. btw = EUR 0,1065 incl. 21% btw (eerste schijf, tot 10.000 kWh per jaar; leveranciersbericht nov 2026)."
         }
       }
     }

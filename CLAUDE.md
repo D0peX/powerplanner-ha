@@ -140,10 +140,19 @@ announced change; verify against a real 2027 invoice and the official tax rates)
   8.18 market + 2.05 inkoopvergoeding + 9.16 EB (excl. VAT); export 145.81 kWh at -3.29 ct;
   VAT 21 % on the net subtotal 43.91 - 4.79 - 7.36 = 31.76 -> 6.67. So the export credit lowers
   the VAT base (export_vat=True) as long as the monthly subtotal stays positive.
-- Energy tax per year in the tariff profile: 2026 9.161 ct excl. VAT; 2027 **8.80 ct
-  provisional** (Fiscale sleuteltabel 2027, 15 Sep 2026; some sources say unchanged; final once
-  the Belastingplan 2027 passes the Eerste Kamer in Dec 2026). User knob `energy_tax_2027_ct`.
-  The "about EUR 0.11 per kWh" in the Tibber article is the 2026 EB incl. VAT (9.161 x 1.21).
+- Energy tax per year in the tariff profile: 2026 9.161 ct excl. VAT; 2027 **8.80 ct**
+  (Fiscale sleuteltabel 2027, 15 Sep 2026; confirmed by Tibber's customer mail of 30 Nov 2026:
+  first band 0-10,000 kWh EUR 0.1108 -> 0.1065 incl. 21 % VAT = 9.157 -> 8.802 ct excl. VAT).
+  Higher bands (10,001-50,000 kWh: EUR 0.0807 -> 0.0821 incl. VAT) are not modelled: the planner
+  uses one marginal rate, correct for households below 10,000 kWh a year. User knob
+  `energy_tax_2027_ct`. The fixed "vermindering energiebelasting" (EUR 628.69/yr in 2027) and
+  grid-operator fees are per connection, not per kWh, so they do not affect decisions.
+- Same mail: export from 2027 earns "the market price of that quarter, without energy tax and
+  VAT"; no feed-in costs, the sales fee disappears; 2026 export is still settled under netting
+  (corrections possible after 1 Jan). Whether "without VAT" means the credit is excl. VAT
+  (export_vat=False) or only describes the per-kWh price while VAT is still computed on the net
+  subtotal as in the example invoice (export_vat=True, current default): **unverified**; check
+  the first 2027 invoice. Effect is small (export ~3.3 vs ~4.0 ct; backtest gain EUR 199 vs 224).
 - **The market price can be negative:** exporting then costs money. Negative export price
   must be modelled (ABSORB_PV or curtail rather than export).
 - **Metering:** a Dutch 3-phase smart meter sums the phases instantaneously, so a single-phase
@@ -748,7 +757,7 @@ Still open:
 - Are the Marstek lifetime counters AC or DC side?
 - What does the device do when RS485 control is disabled with work mode `manual` (schedule 43100-43129 contents)?
 - When can the old EMS (OmniBattery) be disabled for active control?
-- Final 2027 energy tax (provisional 8.80 ct excl. VAT; check in Dec 2026) and VAT on export
-  when the monthly subtotal turns negative (confirm with a real invoice after January).
+- VAT on export in 2027 (Tibber mail says "without VAT"; example invoice nets it) and when the
+  monthly subtotal turns negative: confirm with the first real 2027 invoice.
 - Strategy label set (section 3).
 - Cheapest "safe mode" preference: SELF_CONSUME or IDLE?
