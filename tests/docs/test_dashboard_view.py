@@ -123,15 +123,37 @@ def _charts():
     return [c for sec in view["sections"] for c in sec["cards"] if c["type"] == "custom:apexcharts-card"]
 
 
-def test_charts_share_range_group_and_axis_width():
-    """Stacked charts line up: same span, same x range on reset, synced group, one fixed-width axis."""
+def test_charts_share_range_and_axis_width():
+    """Stacked charts line up: same span and reset range, one y-axis of fixed width each.
+
+    Checked in a real render (installed apexcharts-card, headless Chrome) on 30 Nov 2026:
+    - `chart.group` must not be used: apexcharts pushes one chart's options (axis, colours) to
+      the others in the group, so all three showed the SOC axis in red.
+    - the card's `yaxis:` list is copied per series as hidden axes, and `labels.minWidth` then
+      counts once per series (6 x in the price chart); hence a single `apex_config.yaxis` object.
+    """
     charts = _charts()
     assert len(charts) == 3
     for c in charts:
         assert (c["graph_span"], c["span"]) == ("36h", {"offset": "+24h"})
-        chart = c["apex_config"]["chart"]
-        assert chart["group"] == "powerplanner" and chart["id"]
-        assert c["apex_config"]["xaxis"] == charts[0]["apex_config"]["xaxis"]
-        assert len(c["yaxis"]) == 1 and not c["yaxis"][0].get("opposite")
-        assert c["yaxis"][0]["apex_config"]["labels"] == {"minWidth": 56, "maxWidth": 56}
-    assert len({c["apex_config"]["chart"]["id"] for c in charts}) == 3
+        apex = c["apex_config"]
+        assert "group" not in apex["chart"] and "id" not in apex["chart"]
+        assert apex["xaxis"] == charts[0]["apex_config"]["xaxis"]
+        assert "yaxis" not in c and isinstance(apex["yaxis"], dict)
+        assert apex["yaxis"]["labels"] == {"minWidth": 48, "maxWidth": 48}
+        assert all("yaxis_id" not in s for s in c["series"])
+
+
+def test_export_line_hidden_when_equal_within_rounding(tmp_path):
+    if NODE is None:
+        pytest.skip("node not installed")
+    plan = _plan_state()
+    for q in plan["attributes"]["quarters"]:
+        q["export_ct"] = q["price_ct"] - 0.1  # netting, rounded separately
+    gen = next(s for s in _series() if s["name"] == "Export price")["data_generator"]
+    f = tmp_path / "gen.js"
+    f.write_text("const entity=%s;const hass={states:{}};console.log(JSON.stringify((function(){%s})()));"
+                 % (json.dumps(plan), gen))
+    res = subprocess.run([NODE, str(f)], capture_output=True, text=True, timeout=30)
+    assert res.returncode == 0, res.stderr
+    assert json.loads(res.stdout) == []

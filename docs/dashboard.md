@@ -35,13 +35,16 @@ the future: green up = discharge, orange down = charge (`plotOptions.bar.colors.
 dashed line is what the plan said at the time. SOC has its own chart (one y-axis per chart).
 The export price line is hidden while it equals the import price (netting until 2027).
 
-The three charts line up and move together: same `graph_span`/`span`, the same fixed y-axis
-label width (`labels.minWidth/maxWidth` 56) and one apexcharts `chart.group`, so dragging to
-zoom, panning or resetting (house icon) in one chart applies to all three and the tooltip
-follows. The reset returns to `xaxis.min/max`, set with `EVAL:` to now -12 h / +24 h when the
-page loads (without it, a reset showed all data: yesterday 00:00 to the plan end, a different
-range per chart). Sync across separate cards relies on apexcharts' global chart registry
-(unverified on every frontend version). For a different window change `graph_span`,
+The three charts line up: the same `graph_span`/`span`, the same `xaxis.min/max` (set with
+`EVAL:` to now -12 h / +24 h when the page loads, so the house icon returns there instead of to
+all data), and one y-axis per chart with a fixed label width. Two apexcharts-card pitfalls,
+found by rendering the view with the installed card in headless Chrome (30 Nov 2026):
+- No `chart.group`: apexcharts pushes one chart's options (axes, colours) to every chart in the
+  group, so all three showed the SOC axis in red and two stayed on "Loading...".
+- The axis is a single `apex_config.yaxis` object, not the card's `yaxis:` list. The card copies
+  that list once per series as hidden axes, and a `labels.minWidth` then reserves space once per
+  series (6 x in the price chart), which shifted the plot areas apart.
+Zoom and pan therefore work per chart. For a different window change `graph_span`,
 `span.offset` and both `EVAL` expressions in all three charts. Quarters logged before v0.4.5 have no reason, export price, stored
 value, SOC or grid power; those lines start where the new version started. Their window is
 derived from the mode (DISCHARGE, ABSORB_PV).

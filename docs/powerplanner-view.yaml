@@ -1,4 +1,4 @@
-# Powerplanner dashboard view. Needs apexcharts-card (HACS) for the two charts.
+# Powerplanner dashboard view. Needs apexcharts-card (HACS) for the three charts.
 # Charts show 12 h back and 24 h ahead: the past from sensor.powerplanner_history,
 # the future from sensor.powerplanner_plan.
 # Add to an existing dashboard: Edit dashboard > + (add view) > three dots > Edit in YAML,
@@ -82,8 +82,6 @@ sections:
           show: false
         apex_config:
           chart:
-            id: pp_price
-            group: powerplanner  # zoom, pan and tooltip move all three charts together
             height: 300
             zoom: {enabled: true, type: x, autoScaleYaxis: false}
             toolbar:
@@ -95,18 +93,14 @@ sections:
           xaxis:
             min: "EVAL:Date.now() - 12 * 3600000"
             max: "EVAL:Date.now() + 24 * 3600000"
-        yaxis:
-          - id: ct
-            decimals: 0
-            apex_config:
-              title: {text: ct/kWh}
-              labels: {minWidth: 56, maxWidth: 56}
+          # One axis object, not the card's `yaxis:` list: the card copies that list per series
+          # (hidden axes), and a minWidth then counts once per series.
+          yaxis: {title: {text: ct/kWh}, decimalsInFloat: 0, labels: {minWidth: 48, maxWidth: 48}}
         series:
           - entity: sensor.powerplanner_plan
             extend_to: false
             show: {legend_value: false}
             name: Discharge window
-            yaxis_id: ct
             type: area
             curve: straight
             opacity: 0.3
@@ -128,7 +122,6 @@ sections:
             extend_to: false
             show: {legend_value: false}
             name: PV absorb window
-            yaxis_id: ct
             type: area
             curve: straight
             opacity: 0.3
@@ -150,7 +143,6 @@ sections:
             extend_to: false
             show: {legend_value: false}
             name: Grid charge
-            yaxis_id: ct
             type: area
             curve: straight
             opacity: 0.4
@@ -169,7 +161,6 @@ sections:
             extend_to: false
             show: {legend_value: false}
             name: Import price
-            yaxis_id: ct
             type: line
             curve: stepline
             stroke_width: 2
@@ -186,7 +177,6 @@ sections:
             extend_to: false
             show: {legend_value: false}
             name: Value of a stored kWh
-            yaxis_id: ct
             type: line
             curve: stepline
             stroke_width: 2
@@ -204,7 +194,6 @@ sections:
             extend_to: false
             show: {legend_value: false}
             name: Export price
-            yaxis_id: ct
             type: line
             curve: stepline
             stroke_width: 1
@@ -215,7 +204,7 @@ sections:
               const t0 = P.length ? Date.parse(P[0].start) : Infinity;
               const past = H.filter(q => Date.parse(q.start) < t0);
               const rows = past.concat(P);
-              if (rows.every(q => q.export_ct == null || q.export_ct === q.price_ct)) return [];  // netting
+              if (rows.every(q => q.export_ct == null || Math.abs(q.export_ct - q.price_ct) < 0.15)) return [];  // netting (0.1 ct rounding)
               return rows.map(q => [Date.parse(q.start), q.export_ct]);
 
   # ------------------------------------------------------------------ battery
@@ -230,7 +219,8 @@ sections:
         content: >-
           Columns: measured battery power left of "now", planned power right of it. Green up =
           discharging into the house, orange down = charging. Dashed: what the plan said at the
-          time; grey: net load of the house. The three charts zoom and pan together.
+          time; grey: net load of the house. The charts share one time range; zoom works per chart
+          and the house icon returns to it.
       - type: custom:apexcharts-card
         grid_options: {columns: full}
         graph_span: 36h
@@ -243,8 +233,6 @@ sections:
           show: false
         apex_config:
           chart:
-            id: pp_power
-            group: powerplanner  # zoom, pan and tooltip move all three charts together
             height: 260
             zoom: {enabled: true, type: x, autoScaleYaxis: false}
             toolbar:
@@ -261,18 +249,12 @@ sections:
               columnWidth: "90%"
               colors:
                 ranges: [{from: -100000, to: -1, color: "#e8692c"}]  # charging
-        yaxis:
-          - id: w
-            decimals: 0
-            apex_config:
-              title: {text: "W (up = discharge)"}
-              labels: {minWidth: 56, maxWidth: 56}
+          yaxis: {title: {text: W}, decimalsInFloat: 0, labels: {minWidth: 48, maxWidth: 48}}
         series:
           - entity: sensor.powerplanner_plan
             extend_to: false
             show: {legend_value: false}
             name: "Battery: discharge (green) / charge (orange)"
-            yaxis_id: w
             type: column
             color: "#2e9e5b"
             data_generator: |
@@ -286,7 +268,6 @@ sections:
             extend_to: false
             show: {legend_value: false}
             name: Plan at the time
-            yaxis_id: w
             type: line
             curve: stepline
             stroke_width: 1
@@ -302,7 +283,6 @@ sections:
             extend_to: false
             show: {legend_value: false}
             name: Net load (measured / forecast)
-            yaxis_id: w
             type: line
             curve: stepline
             stroke_width: 1
@@ -326,8 +306,6 @@ sections:
           show: false
         apex_config:
           chart:
-            id: pp_soc
-            group: powerplanner  # zoom, pan and tooltip move all three charts together
             height: 170
             zoom: {enabled: true, type: x, autoScaleYaxis: false}
             toolbar: {show: false}
@@ -336,20 +314,12 @@ sections:
           xaxis:
             min: "EVAL:Date.now() - 12 * 3600000"
             max: "EVAL:Date.now() + 24 * 3600000"
-        yaxis:
-          - id: soc
-            min: 0
-            max: 100
-            decimals: 0
-            apex_config:
-              title: {text: SOC %}
-              labels: {minWidth: 56, maxWidth: 56}
+          yaxis: {title: {text: SOC %}, min: 0, max: 100, tickAmount: 2, decimalsInFloat: 0, labels: {minWidth: 48, maxWidth: 48}}
         series:
           - entity: sensor.powerplanner_plan
             extend_to: false
             show: {legend_value: false}
             name: SOC
-            yaxis_id: soc
             type: line
             curve: straight
             stroke_width: 2
