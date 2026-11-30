@@ -96,8 +96,9 @@ def test_chart_generators_run(tmp_path):
     price = out["Import price"]
     assert len(price) == 12 and [p[1] for p in price[:5]] == [40.0, 41.0, 42.0, 43.0, 30.0]
     assert [t for t, _ in price] == sorted(t for t, _ in price)
-    assert [p[1] for p in out["Battery (measured)"]] == [0, 1000, 1000, 0]
-    assert len(out["Battery (planned)"]) == 8
+    battery = out["Battery (measured, then planned)"]
+    assert [p[1] for p in battery[:5]] == [0, 1000, 1000, 0, -1500] and len(battery) == 12
+    assert out["Export price"] != []  # export differs from import in the fixture
 
 
 @pytest.mark.skipif(NODE is None, reason="node not installed")
@@ -112,4 +113,4 @@ def test_chart_generators_run_without_history(tmp_path):
     res = subprocess.run([NODE, str(f)], capture_output=True, text=True, timeout=30)
     assert res.returncode == 0, res.stderr
     out = json.loads(res.stdout)
-    assert len(out["Import price"]) == 8 and out["Battery (measured)"] == []
+    assert len(out["Import price"]) == 8 and len(out["Battery (measured, then planned)"]) == 8

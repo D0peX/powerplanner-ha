@@ -29,12 +29,14 @@ file. New dashboard: create it, open the *Raw configuration editor* and put the 
   battery).
 - `segments`: runs with the same mode and reason, with `planned_kwh` and `actual_kwh`.
 
-The view's charts join both: today 00:00 until the end of the plan, past left of "now", plan
-right of it. Zoom by dragging, pan and reset with the toolbar (apexcharts' own zoom; whether it
-survives the card's refresh every quarter is unverified). To see yesterday, set
-`span: {start: day, offset: -1d}` and `graph_span: 72h`. Quarters logged before v0.4.5 have no
-reason, export price, stored value, SOC or grid power; those lines start where the new version
-started.
+The view's charts join both: 12 h back to 24 h ahead, past left of "now", plan right of it.
+In the battery chart one column series shows measured power in the past and planned power in
+the future; the dashed line is what the plan said at the time. The export price line is hidden
+while it equals the import price (netting until 2027). Zoom by dragging, reset with the house
+icon (apexcharts' own zoom; whether it survives the card's refresh every quarter is
+unverified). For a different window change `graph_span` and `span.offset` (e.g. `48h` and
+`+24h` for a day back). Quarters logged before v0.4.5 have no reason, export price, stored
+value, SOC or grid power; those lines start where the new version started.
 
 How to read the chart: the battery discharges where the **price line** rises above the
 **stored-value line** by more than wear, and charges where price / efficiency falls below it.

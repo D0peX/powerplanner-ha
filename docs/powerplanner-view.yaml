@@ -1,5 +1,5 @@
 # Powerplanner dashboard view. Needs apexcharts-card (HACS) for the two charts.
-# Charts show today 00:00 until the end of the plan: the past from sensor.powerplanner_history,
+# Charts show 12 h back and 24 h ahead: the past from sensor.powerplanner_history,
 # the future from sensor.powerplanner_plan.
 # Add to an existing dashboard: Edit dashboard > + (add view) > three dots > Edit in YAML,
 # paste this whole file. New dashboard: Raw configuration editor, paste under `views:`
@@ -65,18 +65,16 @@ sections:
         grid_options: {columns: full}
         text_only: true
         content: >-
-          Today 00:00 until the end of the plan. Left of "now": what happened (prices and stored
-          value at the time); right of it: the plan. Drag to zoom, use the toolbar to pan and
-          reset. Green: discharge window (follows the household load, never exports). Yellow: PV
-          absorb window. Orange: grid charging. The battery only acts where the price beats the
-          value of a stored kWh (dashed) by more than wear
+          Left of "now" what happened, right of it the plan. Green: discharge window,
+          yellow: PV absorb window, orange: grid charging. The battery acts only where the
+          price beats the value of a stored kWh (dashed) by more than wear
           ({{ state_attr('sensor.powerplanner_efficiency', 'wear_ct_per_kwh') }} ct) plus the
-          minimum margin.
+          minimum margin. Drag to zoom; the house icon resets.
       - type: custom:apexcharts-card
         grid_options: {columns: full}
-        graph_span: 48h
+        graph_span: 36h
         span:
-          start: day
+          offset: +24h  # from 12 h ago to 24 h ahead
         now:
           show: true
           label: now
@@ -90,7 +88,7 @@ sections:
               show: true
               autoSelected: zoom
               tools: {download: false, selection: false, zoom: true, zoomin: true, zoomout: true, pan: true, reset: true}
-          legend: {show: true, position: top}
+          legend: {show: true, position: bottom}
           tooltip: {shared: true, x: {format: "ddd HH:mm"}}
           plotOptions: {bar: {columnWidth: "90%"}}
         yaxis:
@@ -101,6 +99,7 @@ sections:
         series:
           - entity: sensor.powerplanner_plan
             extend_to: false
+            show: {legend_value: false}
             name: Discharge window
             yaxis_id: ct
             type: area
@@ -122,6 +121,7 @@ sections:
               return out;
           - entity: sensor.powerplanner_plan
             extend_to: false
+            show: {legend_value: false}
             name: PV absorb window
             yaxis_id: ct
             type: area
@@ -143,6 +143,7 @@ sections:
               return out;
           - entity: sensor.powerplanner_plan
             extend_to: false
+            show: {legend_value: false}
             name: Grid charge
             yaxis_id: ct
             type: area
@@ -161,6 +162,7 @@ sections:
               return out;
           - entity: sensor.powerplanner_plan
             extend_to: false
+            show: {legend_value: false}
             name: Import price
             yaxis_id: ct
             type: line
@@ -175,6 +177,7 @@ sections:
               return past.concat(P).map(q => [Date.parse(q.start), q.price_ct]);
           - entity: sensor.powerplanner_plan
             extend_to: false
+            show: {legend_value: false}
             name: Value of a stored kWh
             yaxis_id: ct
             type: line
@@ -190,6 +193,7 @@ sections:
               return past.concat(P).map(q => [Date.parse(q.start), q.value_ct]);
           - entity: sensor.powerplanner_plan
             extend_to: false
+            show: {legend_value: false}
             name: Export price
             yaxis_id: ct
             type: line
@@ -201,7 +205,9 @@ sections:
               const P = entity.attributes.quarters || [];
               const t0 = P.length ? Date.parse(P[0].start) : Infinity;
               const past = H.filter(q => Date.parse(q.start) < t0);
-              return past.concat(P).map(q => [Date.parse(q.start), q.export_ct]);
+              const rows = past.concat(P);
+              if (rows.every(q => q.export_ct == null || q.export_ct === q.price_ct)) return [];  // netting
+              return rows.map(q => [Date.parse(q.start), q.export_ct]);
 
   # ------------------------------------------------------------------ battery
   - type: grid
@@ -213,14 +219,13 @@ sections:
         grid_options: {columns: full}
         text_only: true
         content: >-
-          Left of "now": measured battery power per quarter (from the battery's counters),
-          measured net load (grid + battery) and what the plan said at the time (dashed). Right
-          of it: the plan with the forecast net load.
+          Columns: measured battery power (left of "now"), planned power (right). Dashed: what
+          the plan said at the time. + = discharge, - = charge.
       - type: custom:apexcharts-card
         grid_options: {columns: full}
-        graph_span: 48h
+        graph_span: 36h
         span:
-          start: day
+          offset: +24h  # from 12 h ago to 24 h ahead
         now:
           show: true
           label: now
@@ -234,7 +239,7 @@ sections:
               show: true
               autoSelected: zoom
               tools: {download: false, selection: false, zoom: true, zoomin: true, zoomout: true, pan: true, reset: true}
-          legend: {show: true, position: top}
+          legend: {show: true, position: bottom}
           tooltip: {shared: true, x: {format: "ddd HH:mm"}}
           plotOptions: {bar: {columnWidth: "90%"}}
         yaxis:
@@ -252,30 +257,8 @@ sections:
         series:
           - entity: sensor.powerplanner_plan
             extend_to: false
-            name: Discharge window (follows load up to)
-            yaxis_id: w
-            type: area
-            curve: straight
-            opacity: 0.25
-            stroke_width: 0
-            color: "#2e9e5b"
-            data_generator: |
-              const H = ((hass.states['sensor.powerplanner_history'] || {}).attributes || {}).quarters || [];
-              const P = entity.attributes.quarters || [];
-              const t0 = P.length ? Date.parse(P[0].start) : Infinity;
-              const past = H.filter(q => Date.parse(q.start) < t0);
-              const cap = (entity.attributes.battery || {}).max_discharge_w || 0;
-              const W = (entity.attributes.windows || []).filter(w => w.kind === 'discharge')
-                .map(w => [Date.parse(w.start), Date.parse(w.end)]);
-              const pts = past.map(q => [Date.parse(q.start), q.window === 'discharge' && q.load_w != null ? Math.min(cap, Math.max(q.load_w, 0)) : null])
-                .concat(P.map(q => { const t = Date.parse(q.start);
-                  return [t, W.some(([a, b]) => t >= a && t < b) ? Math.min(cap, Math.max(q.net_load_kwh || 0, 0) * 4000) : null]; }));
-              const out = [];
-              for (const [t, v] of pts) out.push([t, v], [t + 899000, v]);
-              return out;
-          - entity: sensor.powerplanner_plan
-            extend_to: false
-            name: Battery (measured)
+            show: {legend_value: false}
+            name: Battery (measured, then planned)
             yaxis_id: w
             type: column
             color: "#3b6fd6"
@@ -284,21 +267,11 @@ sections:
               const P = entity.attributes.quarters || [];
               const t0 = P.length ? Date.parse(P[0].start) : Infinity;
               const past = H.filter(q => Date.parse(q.start) < t0);
-              return past.map(q => [Date.parse(q.start), q.battery_w]);
+              return past.map(q => [Date.parse(q.start), q.battery_w])
+                .concat(P.map(q => [Date.parse(q.start), q.power_w]));
           - entity: sensor.powerplanner_plan
             extend_to: false
-            name: Battery (planned)
-            yaxis_id: w
-            type: column
-            color: "#1f6f40"
-            data_generator: |
-              const H = ((hass.states['sensor.powerplanner_history'] || {}).attributes || {}).quarters || [];
-              const P = entity.attributes.quarters || [];
-              const t0 = P.length ? Date.parse(P[0].start) : Infinity;
-              const past = H.filter(q => Date.parse(q.start) < t0);
-              return P.map(q => [Date.parse(q.start), q.power_w]);
-          - entity: sensor.powerplanner_plan
-            extend_to: false
+            show: {legend_value: false}
             name: Plan at the time
             yaxis_id: w
             type: line
@@ -314,6 +287,7 @@ sections:
               return past.map(q => [Date.parse(q.start), q.power_w]);
           - entity: sensor.powerplanner_plan
             extend_to: false
+            show: {legend_value: false}
             name: Net load (measured / forecast)
             yaxis_id: w
             type: line
@@ -329,6 +303,7 @@ sections:
                 .concat(P.map(q => [Date.parse(q.start), q.net_load_kwh == null ? null : Math.round(q.net_load_kwh * 4000)]));
           - entity: sensor.powerplanner_plan
             extend_to: false
+            show: {legend_value: false}
             name: SOC
             yaxis_id: soc
             type: line
