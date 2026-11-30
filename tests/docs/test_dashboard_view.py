@@ -24,6 +24,7 @@ def _node() -> str | None:
 
 
 NODE = _node()
+BATTERY = "Battery: discharge (green) / charge (orange)"
 
 
 def _plan_state() -> dict:
@@ -92,11 +93,12 @@ def test_chart_generators_run(tmp_path):
     win = [p for p in out["Discharge window"] if p[1] is not None]
     assert len(win) == 12  # 2 past + 4 planned quarters in a window, 2 points each (stepped fill)
     assert [p for p in out["Grid charge"] if p[1] is not None][0][1] == 30.0
-    # Past and plan join without overlap: 4 history quarters (the 5th is the plan's first) + 8.
+    # Past and plan join without overlap: 4 history quarters (the 5th is the plan's first) + 8,
+    # plus a closing point so the last quarter's step is drawn.
     price = out["Import price"]
-    assert len(price) == 12 and [p[1] for p in price[:5]] == [40.0, 41.0, 42.0, 43.0, 30.0]
+    assert len(price) == 13 and price[-1][0] - price[-2][0] == 900000 and [p[1] for p in price[:5]] == [40.0, 41.0, 42.0, 43.0, 30.0]
     assert [t for t, _ in price] == sorted(t for t, _ in price)
-    battery = out["Battery (measured, then planned)"]
+    battery = out[BATTERY]
     assert [p[1] for p in battery[:5]] == [0, 1000, 1000, 0, -1500] and len(battery) == 12
     assert out["Export price"] != []  # export differs from import in the fixture
 
@@ -113,4 +115,23 @@ def test_chart_generators_run_without_history(tmp_path):
     res = subprocess.run([NODE, str(f)], capture_output=True, text=True, timeout=30)
     assert res.returncode == 0, res.stderr
     out = json.loads(res.stdout)
-    assert len(out["Import price"]) == 8 and len(out["Battery (measured, then planned)"]) == 8
+    assert len(out["Import price"]) == 9 and len(out[BATTERY]) == 8
+
+
+def _charts():
+    view = yaml.safe_load(VIEW.read_text())
+    return [c for sec in view["sections"] for c in sec["cards"] if c["type"] == "custom:apexcharts-card"]
+
+
+def test_charts_share_range_group_and_axis_width():
+    """Stacked charts line up: same span, same x range on reset, synced group, one fixed-width axis."""
+    charts = _charts()
+    assert len(charts) == 3
+    for c in charts:
+        assert (c["graph_span"], c["span"]) == ("36h", {"offset": "+24h"})
+        chart = c["apex_config"]["chart"]
+        assert chart["group"] == "powerplanner" and chart["id"]
+        assert c["apex_config"]["xaxis"] == charts[0]["apex_config"]["xaxis"]
+        assert len(c["yaxis"]) == 1 and not c["yaxis"][0].get("opposite")
+        assert c["yaxis"][0]["apex_config"]["labels"] == {"minWidth": 56, "maxWidth": 56}
+    assert len({c["apex_config"]["chart"]["id"] for c in charts}) == 3

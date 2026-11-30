@@ -82,7 +82,9 @@ sections:
           show: false
         apex_config:
           chart:
-            height: 340
+            id: pp_price
+            group: powerplanner  # zoom, pan and tooltip move all three charts together
+            height: 300
             zoom: {enabled: true, type: x, autoScaleYaxis: false}
             toolbar:
               show: true
@@ -90,12 +92,15 @@ sections:
               tools: {download: false, selection: false, zoom: true, zoomin: true, zoomout: true, pan: true, reset: true}
           legend: {show: true, position: bottom}
           tooltip: {shared: true, x: {format: "ddd HH:mm"}}
-          plotOptions: {bar: {columnWidth: "90%"}}
+          xaxis:
+            min: "EVAL:Date.now() - 12 * 3600000"
+            max: "EVAL:Date.now() + 24 * 3600000"
         yaxis:
           - id: ct
             decimals: 0
             apex_config:
               title: {text: ct/kWh}
+              labels: {minWidth: 56, maxWidth: 56}
         series:
           - entity: sensor.powerplanner_plan
             extend_to: false
@@ -174,7 +179,9 @@ sections:
               const P = entity.attributes.quarters || [];
               const t0 = P.length ? Date.parse(P[0].start) : Infinity;
               const past = H.filter(q => Date.parse(q.start) < t0);
-              return past.concat(P).map(q => [Date.parse(q.start), q.price_ct]);
+              const rows = past.concat(P).map(q => [Date.parse(q.start), q.price_ct]);
+              if (rows.length) rows.push([rows[rows.length - 1][0] + 900000, rows[rows.length - 1][1]]);
+              return rows;
           - entity: sensor.powerplanner_plan
             extend_to: false
             show: {legend_value: false}
@@ -190,7 +197,9 @@ sections:
               const P = entity.attributes.quarters || [];
               const t0 = P.length ? Date.parse(P[0].start) : Infinity;
               const past = H.filter(q => Date.parse(q.start) < t0);
-              return past.concat(P).map(q => [Date.parse(q.start), q.value_ct]);
+              const rows = past.concat(P).map(q => [Date.parse(q.start), q.value_ct]);
+              if (rows.length) rows.push([rows[rows.length - 1][0] + 900000, rows[rows.length - 1][1]]);
+              return rows;
           - entity: sensor.powerplanner_plan
             extend_to: false
             show: {legend_value: false}
@@ -219,8 +228,9 @@ sections:
         grid_options: {columns: full}
         text_only: true
         content: >-
-          Columns: measured battery power (left of "now"), planned power (right). Dashed: what
-          the plan said at the time. + = discharge, - = charge.
+          Columns: measured battery power left of "now", planned power right of it. Green up =
+          discharging into the house, orange down = charging. Dashed: what the plan said at the
+          time; grey: net load of the house. The three charts zoom and pan together.
       - type: custom:apexcharts-card
         grid_options: {columns: full}
         graph_span: 36h
@@ -233,7 +243,9 @@ sections:
           show: false
         apex_config:
           chart:
-            height: 320
+            id: pp_power
+            group: powerplanner  # zoom, pan and tooltip move all three charts together
+            height: 260
             zoom: {enabled: true, type: x, autoScaleYaxis: false}
             toolbar:
               show: true
@@ -241,27 +253,28 @@ sections:
               tools: {download: false, selection: false, zoom: true, zoomin: true, zoomout: true, pan: true, reset: true}
           legend: {show: true, position: bottom}
           tooltip: {shared: true, x: {format: "ddd HH:mm"}}
-          plotOptions: {bar: {columnWidth: "90%"}}
+          xaxis:
+            min: "EVAL:Date.now() - 12 * 3600000"
+            max: "EVAL:Date.now() + 24 * 3600000"
+          plotOptions:
+            bar:
+              columnWidth: "90%"
+              colors:
+                ranges: [{from: -100000, to: -1, color: "#e8692c"}]  # charging
         yaxis:
           - id: w
             decimals: 0
             apex_config:
-              title: {text: "W (+ discharge, - charge)"}
-          - id: soc
-            opposite: true
-            min: 0
-            max: 100
-            decimals: 0
-            apex_config:
-              title: {text: SOC %}
+              title: {text: "W (up = discharge)"}
+              labels: {minWidth: 56, maxWidth: 56}
         series:
           - entity: sensor.powerplanner_plan
             extend_to: false
             show: {legend_value: false}
-            name: Battery (measured, then planned)
+            name: "Battery: discharge (green) / charge (orange)"
             yaxis_id: w
             type: column
-            color: "#3b6fd6"
+            color: "#2e9e5b"
             data_generator: |
               const H = ((hass.states['sensor.powerplanner_history'] || {}).attributes || {}).quarters || [];
               const P = entity.attributes.quarters || [];
@@ -278,7 +291,7 @@ sections:
             curve: stepline
             stroke_width: 1
             stroke_dash: 4
-            color: "#1f6f40"
+            color: "#3c4043"
             data_generator: |
               const H = ((hass.states['sensor.powerplanner_history'] || {}).attributes || {}).quarters || [];
               const P = entity.attributes.quarters || [];
@@ -301,6 +314,37 @@ sections:
               const past = H.filter(q => Date.parse(q.start) < t0);
               return past.map(q => [Date.parse(q.start), q.load_w])
                 .concat(P.map(q => [Date.parse(q.start), q.net_load_kwh == null ? null : Math.round(q.net_load_kwh * 4000)]));
+      - type: custom:apexcharts-card
+        grid_options: {columns: full}
+        graph_span: 36h
+        span:
+          offset: +24h  # from 12 h ago to 24 h ahead
+        now:
+          show: true
+          label: now
+        header:
+          show: false
+        apex_config:
+          chart:
+            id: pp_soc
+            group: powerplanner  # zoom, pan and tooltip move all three charts together
+            height: 170
+            zoom: {enabled: true, type: x, autoScaleYaxis: false}
+            toolbar: {show: false}
+          legend: {show: false}
+          tooltip: {shared: true, x: {format: "ddd HH:mm"}}
+          xaxis:
+            min: "EVAL:Date.now() - 12 * 3600000"
+            max: "EVAL:Date.now() + 24 * 3600000"
+        yaxis:
+          - id: soc
+            min: 0
+            max: 100
+            decimals: 0
+            apex_config:
+              title: {text: SOC %}
+              labels: {minWidth: 56, maxWidth: 56}
+        series:
           - entity: sensor.powerplanner_plan
             extend_to: false
             show: {legend_value: false}
@@ -333,10 +377,10 @@ sections:
           |---|---|---|---|---|---|
           {%- for g in state_attr('sensor.powerplanner_history', 'segments') or []
                 if as_timestamp(g.end) > as_timestamp(today_at()) %}
-          | {{ as_timestamp(g.start) | timestamp_custom('%H:%M') }}-{{ as_timestamp(g.end) | timestamp_custom('%H:%M') }} | {{ g.mode }} | {{ g.min_price_ct }}{% if g.max_price_ct != g.min_price_ct %}-{{ g.max_price_ct }}{% endif %} | {{ '%+.2f kWh' | format(g.planned_kwh) if g.planned_kwh | abs >= 0.005 else '-' }} | {{ ('%+.2f kWh' | format(g.actual_kwh) if g.actual_kwh | abs >= 0.005 else '-') if g.actual_kwh is not none else '…' }} | {{ g.reason or '' }} |
+          | {{ as_timestamp(g.start) | timestamp_custom('%H:%M') }}-{{ as_timestamp(g.end) | timestamp_custom('%H:%M') }} | {{ g.mode }} | {{ g.min_price_ct }}{% if g.max_price_ct != g.min_price_ct %}-{{ g.max_price_ct }}{% endif %} | {{ ('discharge %.2f kWh' | format(g.planned_kwh) if g.planned_kwh > 0 else 'charge %.2f kWh' | format(-g.planned_kwh)) if g.planned_kwh | abs >= 0.005 else '-' }} | {{ (('discharge %.2f kWh' | format(g.actual_kwh) if g.actual_kwh > 0 else 'charge %.2f kWh' | format(-g.actual_kwh)) if g.actual_kwh | abs >= 0.005 else '-') if g.actual_kwh is not none else '…' }} | {{ g.reason or '' }} |
           {%- endfor %}
 
-          + = discharged, - = charged (AC). Measured from the battery's own counters per quarter;
+          Energy at the battery's AC side. Measured from the battery's own counters per quarter;
           the running quarter shows "…".
 
   # ------------------------------------------------------------------ blocks
@@ -351,11 +395,10 @@ sections:
           | When | What | Price ct | Battery | Why |
           |---|---|---|---|---|
           {%- for g in state_attr('sensor.powerplanner_plan', 'segments') or [] %}
-          | {{ as_timestamp(g.start) | timestamp_custom('%a %H:%M') }}-{{ as_timestamp(g.end) | timestamp_custom('%H:%M') }} | {{ g.mode }} | {{ g.min_price_ct }}{% if g.max_price_ct != g.min_price_ct %}-{{ g.max_price_ct }}{% endif %} | {{ '%+.2f kWh' | format(g.battery_kwh) if g.battery_kwh | abs >= 0.005 else '-' }} | {{ g.explanation }} |
+          | {{ as_timestamp(g.start) | timestamp_custom('%a %H:%M') }}-{{ as_timestamp(g.end) | timestamp_custom('%H:%M') }} | {{ g.mode }} | {{ g.min_price_ct }}{% if g.max_price_ct != g.min_price_ct %}-{{ g.max_price_ct }}{% endif %} | {{ ('discharge %.2f kWh' | format(g.battery_kwh) if g.battery_kwh > 0 else 'charge %.2f kWh' | format(-g.battery_kwh)) if g.battery_kwh | abs >= 0.005 else '-' }} | {{ g.explanation }} |
           {%- endfor %}
 
-          Battery: + = discharged, - = charged (AC). The reason shown is that of the first
-          quarter of a block.
+          Battery energy at the AC side. The reason shown is that of the first quarter of a block.
 
   # ------------------------------------------------------------------ economics
   - type: grid

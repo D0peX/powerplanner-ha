@@ -2,7 +2,7 @@
 
 **Complete view:** [powerplanner-view.yaml](powerplanner-view.yaml) is a full dashboard view
 (sections layout): current state, a price chart that marks where the battery charges and
-discharges, a battery chart (power, net load, SOC), the plan in blocks, and the economics.
+discharges, a battery power chart (with net load), a SOC chart, the plan in blocks, and the economics.
 Needs [apexcharts-card](https://github.com/RomRider/apexcharts-card) from HACS.
 Existing dashboard: *Edit dashboard* > *+* (add view) > three dots > *Edit in YAML*, paste the
 file. New dashboard: create it, open the *Raw configuration editor* and put the file under
@@ -31,12 +31,20 @@ file. New dashboard: create it, open the *Raw configuration editor* and put the 
 
 The view's charts join both: 12 h back to 24 h ahead, past left of "now", plan right of it.
 In the battery chart one column series shows measured power in the past and planned power in
-the future; the dashed line is what the plan said at the time. The export price line is hidden
-while it equals the import price (netting until 2027). Zoom by dragging, reset with the house
-icon (apexcharts' own zoom; whether it survives the card's refresh every quarter is
-unverified). For a different window change `graph_span` and `span.offset` (e.g. `48h` and
-`+24h` for a day back). Quarters logged before v0.4.5 have no reason, export price, stored
-value, SOC or grid power; those lines start where the new version started.
+the future: green up = discharge, orange down = charge (`plotOptions.bar.colors.ranges`); the
+dashed line is what the plan said at the time. SOC has its own chart (one y-axis per chart).
+The export price line is hidden while it equals the import price (netting until 2027).
+
+The three charts line up and move together: same `graph_span`/`span`, the same fixed y-axis
+label width (`labels.minWidth/maxWidth` 56) and one apexcharts `chart.group`, so dragging to
+zoom, panning or resetting (house icon) in one chart applies to all three and the tooltip
+follows. The reset returns to `xaxis.min/max`, set with `EVAL:` to now -12 h / +24 h when the
+page loads (without it, a reset showed all data: yesterday 00:00 to the plan end, a different
+range per chart). Sync across separate cards relies on apexcharts' global chart registry
+(unverified on every frontend version). For a different window change `graph_span`,
+`span.offset` and both `EVAL` expressions in all three charts. Quarters logged before v0.4.5 have no reason, export price, stored
+value, SOC or grid power; those lines start where the new version started. Their window is
+derived from the mode (DISCHARGE, ABSORB_PV).
 
 How to read the chart: the battery discharges where the **price line** rises above the
 **stored-value line** by more than wear, and charges where price / efficiency falls below it.
