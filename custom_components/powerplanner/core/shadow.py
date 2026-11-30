@@ -123,8 +123,11 @@ class ShadowLog:
             gw = (round(e.grid_kwh / e.grid_s * 3.6e6) if e.grid_kwh is not None
                   and e.grid_s >= QUARTER_S / 2 else None)
             ct = (lambda v: None if v is None else round(v * 100, 1))
+            window = e.window
+            if window is None and e.reason is None:  # logged before windows were recorded
+                window = {"DISCHARGE": "discharge", "ABSORB_PV": "absorb"}.get(e.planned_mode)
             out.append({
-                "start": e.start, "mode": e.planned_mode, "reason": e.reason, "window": e.window,
+                "start": e.start, "mode": e.planned_mode, "reason": e.reason, "window": window,
                 "power_w": e.dp_power_w if e.dp_power_w is not None else e.planned_power_w,
                 "dispatch_w": e.planned_power_w, "price_ct": ct(e.price_imp),
                 "export_ct": ct(e.price_exp), "value_ct": ct(e.value_eur), "soc_kwh": e.soc_kwh,

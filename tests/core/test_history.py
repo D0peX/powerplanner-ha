@@ -34,6 +34,9 @@ def test_old_stored_entries_still_load():
            "actual_charge_kwh": 0.0, "actual_discharge_kwh": 0.0}
     h = ShadowLog(entries=[old]).history(T0)
     assert h[0]["reason"] is None and h[0]["power_w"] == 0.0 and h[0]["battery_w"] == 0
+    assert h[0]["window"] is None
+    old_dis = dict(old, planned_mode="DISCHARGE", planned_power_w=1000.0)
+    assert ShadowLog(entries=[old_dis]).history(T0)[0]["window"] == "discharge"  # derived from mode
 
 
 def test_history_has_decision_and_measured_power():
