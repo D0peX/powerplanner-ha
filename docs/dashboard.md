@@ -18,6 +18,24 @@ file. New dashboard: create it, open the *Raw configuration editor* and put the 
   `end`, `mode`, `reason`, `explanation`, `quarters`, `battery_kwh` (+ = discharged),
   `avg/min/max_price_ct`, `soc_start_kwh`, `soc_end_kwh`.
 
+`sensor.powerplanner_history` carries what happened, per quarter since yesterday 00:00 local
+(not recorded; the integration keeps 7 days in its own storage, so it survives restarts):
+
+- `quarters`: `start`, `mode`, `reason`, `window` (discharge/absorb/none), `power_w` (what the
+  DP planned at the time), `dispatch_w` (the instruction given), `price_ct`, `export_ct`,
+  `value_ct`, `soc_kwh` (at quarter start), `battery_w` (measured average AC power from the
+  battery's lifetime counters, + = discharge; empty while the quarter runs), `grid_w`
+  (measured average grid power from the meter, + = import), `load_w` (net load = grid +
+  battery).
+- `segments`: runs with the same mode and reason, with `planned_kwh` and `actual_kwh`.
+
+The view's charts join both: today 00:00 until the end of the plan, past left of "now", plan
+right of it. Zoom by dragging, pan and reset with the toolbar (apexcharts' own zoom; whether it
+survives the card's refresh every quarter is unverified). To see yesterday, set
+`span: {start: day, offset: -1d}` and `graph_span: 72h`. Quarters logged before v0.4.5 have no
+reason, export price, stored value, SOC or grid power; those lines start where the new version
+started.
+
 How to read the chart: the battery discharges where the **price line** rises above the
 **stored-value line** by more than wear, and charges where price / efficiency falls below it.
 Where the two lines stay close, it does nothing: the gap does not pay for losses and wear.

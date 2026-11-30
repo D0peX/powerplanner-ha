@@ -238,6 +238,9 @@
       "plan": {
         "name": "Plan"
       },
+      "history": {
+        "name": "History"
+      },
       "setpoint": {
         "name": "Setpoint"
       },

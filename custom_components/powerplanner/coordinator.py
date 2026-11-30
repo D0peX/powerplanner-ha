@@ -192,6 +192,7 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
                 new = {"watts": 0 if d.power_w else None, "reason": "meter or battery unavailable"}
             else:
                 p1 = imp - exp
+                self.shadow.add_grid_sample(dt_util.utcnow(), p1)
                 sp = self.follower.update(d, p1, batt, soc)
                 w = d.window
                 reason = sp.reason
@@ -784,7 +785,14 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         if not self.shadow.entries or self.shadow.entries[-1].start != q.isoformat():
             self.shadow.close_quarter(chg, dis)
             price = self._prices_at(q)
-            self.shadow.open_quarter(q, state.mode, state.power_w, price if price is not None else 0.0)
+            cur, d = state.current, state.dispatch
+            self.shadow.open_quarter(
+                q, state.mode, state.power_w, price if price is not None else 0.0,
+                reason=state.reason, dp_power_w=None if cur is None else cur.power_w,
+                price_exp=next((i.p_exp for i in state.intervals if i.start == q), None),
+                value_eur=None if cur is None else cur.stored_value_eur_per_kwh,
+                soc_kwh=state.soc_kwh,
+                window=None if d is None or d.window is None else d.window.kind)
         state.shadow_summary = self.shadow.summary()
         self._store.async_delay_save(self._store_data, 60)
 

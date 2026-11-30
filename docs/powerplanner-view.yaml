@@ -1,4 +1,6 @@
 # Powerplanner dashboard view. Needs apexcharts-card (HACS) for the two charts.
+# Charts show today 00:00 until the end of the plan: the past from sensor.powerplanner_history,
+# the future from sensor.powerplanner_plan.
 # Add to an existing dashboard: Edit dashboard > + (add view) > three dots > Edit in YAML,
 # paste this whole file. New dashboard: Raw configuration editor, paste under `views:`
 # (indent by two spaces and prefix with "- "). Only sensor.powerplanner_* entities are used.
@@ -63,24 +65,31 @@ sections:
         grid_options: {columns: full}
         text_only: true
         content: >-
-          Green: discharge window. Inside it the battery follows the household load (never
-          exports) until the planned SOC is reached; quarters within the price tolerance of the
-          planned ones join the window. Yellow: PV absorb window. Orange: grid charging.
-          The battery only acts where the price beats the value of a stored kWh (dashed) by more
-          than wear ({{ state_attr('sensor.powerplanner_efficiency', 'wear_ct_per_kwh') }} ct)
-          plus the minimum margin.
+          Today 00:00 until the end of the plan. Left of "now": what happened (prices and stored
+          value at the time); right of it: the plan. Drag to zoom, use the toolbar to pan and
+          reset. Green: discharge window (follows the household load, never exports). Yellow: PV
+          absorb window. Orange: grid charging. The battery only acts where the price beats the
+          value of a stored kWh (dashed) by more than wear
+          ({{ state_attr('sensor.powerplanner_efficiency', 'wear_ct_per_kwh') }} ct) plus the
+          minimum margin.
       - type: custom:apexcharts-card
         grid_options: {columns: full}
-        graph_span: 34h
+        graph_span: 48h
         span:
-          start: hour
+          start: day
         now:
           show: true
           label: now
         header:
           show: false
         apex_config:
-          chart: {height: 340}
+          chart:
+            height: 340
+            zoom: {enabled: true, type: x, autoScaleYaxis: false}
+            toolbar:
+              show: true
+              autoSelected: zoom
+              tools: {download: false, selection: false, zoom: true, zoomin: true, zoomout: true, pan: true, reset: true}
           legend: {show: true, position: top}
           tooltip: {shared: true, x: {format: "ddd HH:mm"}}
           plotOptions: {bar: {columnWidth: "90%"}}
@@ -91,7 +100,7 @@ sections:
               title: {text: ct/kWh}
         series:
           - entity: sensor.powerplanner_plan
-            extend_to: false  # no fake line past the known horizon
+            extend_to: false
             name: Discharge window
             yaxis_id: ct
             type: area
@@ -100,14 +109,16 @@ sections:
             stroke_width: 0
             color: "#2e9e5b"
             data_generator: |
+              const H = ((hass.states['sensor.powerplanner_history'] || {}).attributes || {}).quarters || [];
+              const P = entity.attributes.quarters || [];
+              const t0 = P.length ? Date.parse(P[0].start) : Infinity;
+              const past = H.filter(q => Date.parse(q.start) < t0);
               const W = (entity.attributes.windows || []).filter(w => w.kind === 'discharge')
                 .map(w => [Date.parse(w.start), Date.parse(w.end)]);
+              const pts = past.map(q => [Date.parse(q.start), q.window === 'discharge' ? q.price_ct : null])
+                .concat(P.map(q => { const t = Date.parse(q.start); return [t, W.some(([a, b]) => t >= a && t < b) ? q.price_ct : null]; }));
               const out = [];
-              for (const q of entity.attributes.quarters || []) {
-                const t = Date.parse(q.start);
-                const v = W.some(([a, b]) => t >= a && t < b) ? q.price_ct : null;
-                out.push([t, v], [t + 899000, v]);
-              }
+              for (const [t, v] of pts) out.push([t, v], [t + 899000, v]);
               return out;
           - entity: sensor.powerplanner_plan
             extend_to: false
@@ -119,14 +130,16 @@ sections:
             stroke_width: 0
             color: "#e8b02c"
             data_generator: |
+              const H = ((hass.states['sensor.powerplanner_history'] || {}).attributes || {}).quarters || [];
+              const P = entity.attributes.quarters || [];
+              const t0 = P.length ? Date.parse(P[0].start) : Infinity;
+              const past = H.filter(q => Date.parse(q.start) < t0);
               const W = (entity.attributes.windows || []).filter(w => w.kind === 'absorb')
                 .map(w => [Date.parse(w.start), Date.parse(w.end)]);
+              const pts = past.map(q => [Date.parse(q.start), q.window === 'absorb' ? q.price_ct : null])
+                .concat(P.map(q => { const t = Date.parse(q.start); return [t, W.some(([a, b]) => t >= a && t < b) ? q.price_ct : null]; }));
               const out = [];
-              for (const q of entity.attributes.quarters || []) {
-                const t = Date.parse(q.start);
-                const v = W.some(([a, b]) => t >= a && t < b) ? q.price_ct : null;
-                out.push([t, v], [t + 899000, v]);
-              }
+              for (const [t, v] of pts) out.push([t, v], [t + 899000, v]);
               return out;
           - entity: sensor.powerplanner_plan
             extend_to: false
@@ -138,15 +151,16 @@ sections:
             stroke_width: 0
             color: "#e8692c"
             data_generator: |
+              const H = ((hass.states['sensor.powerplanner_history'] || {}).attributes || {}).quarters || [];
+              const P = entity.attributes.quarters || [];
+              const t0 = P.length ? Date.parse(P[0].start) : Infinity;
+              const past = H.filter(q => Date.parse(q.start) < t0);
+              const pts = past.concat(P).map(q => [Date.parse(q.start), q.mode === 'CHARGE_GRID' ? q.price_ct : null]);
               const out = [];
-              for (const q of entity.attributes.quarters || []) {
-                const t = Date.parse(q.start);
-                const v = q.mode === 'CHARGE_GRID' ? q.price_ct : null;
-                out.push([t, v], [t + 899000, v]);
-              }
+              for (const [t, v] of pts) out.push([t, v], [t + 899000, v]);
               return out;
           - entity: sensor.powerplanner_plan
-            extend_to: false  # no fake line past the known horizon
+            extend_to: false
             name: Import price
             yaxis_id: ct
             type: line
@@ -154,9 +168,13 @@ sections:
             stroke_width: 2
             color: "#3b6fd6"
             data_generator: |
-              return (entity.attributes.quarters || []).map(q => [new Date(q.start).getTime(), q.price_ct]);
+              const H = ((hass.states['sensor.powerplanner_history'] || {}).attributes || {}).quarters || [];
+              const P = entity.attributes.quarters || [];
+              const t0 = P.length ? Date.parse(P[0].start) : Infinity;
+              const past = H.filter(q => Date.parse(q.start) < t0);
+              return past.concat(P).map(q => [Date.parse(q.start), q.price_ct]);
           - entity: sensor.powerplanner_plan
-            extend_to: false  # no fake line past the known horizon
+            extend_to: false
             name: Value of a stored kWh
             yaxis_id: ct
             type: line
@@ -165,9 +183,13 @@ sections:
             stroke_dash: 5
             color: "#8a5cd1"
             data_generator: |
-              return (entity.attributes.quarters || []).map(q => [new Date(q.start).getTime(), q.value_ct]);
+              const H = ((hass.states['sensor.powerplanner_history'] || {}).attributes || {}).quarters || [];
+              const P = entity.attributes.quarters || [];
+              const t0 = P.length ? Date.parse(P[0].start) : Infinity;
+              const past = H.filter(q => Date.parse(q.start) < t0);
+              return past.concat(P).map(q => [Date.parse(q.start), q.value_ct]);
           - entity: sensor.powerplanner_plan
-            extend_to: false  # no fake line past the known horizon
+            extend_to: false
             name: Export price
             yaxis_id: ct
             type: line
@@ -175,26 +197,43 @@ sections:
             stroke_width: 1
             color: "#9aa0a6"
             data_generator: |
-              return (entity.attributes.quarters || []).map(q => [new Date(q.start).getTime(), q.export_ct]);
+              const H = ((hass.states['sensor.powerplanner_history'] || {}).attributes || {}).quarters || [];
+              const P = entity.attributes.quarters || [];
+              const t0 = P.length ? Date.parse(P[0].start) : Infinity;
+              const past = H.filter(q => Date.parse(q.start) < t0);
+              return past.concat(P).map(q => [Date.parse(q.start), q.export_ct]);
 
   # ------------------------------------------------------------------ battery
   - type: grid
     column_span: 4
     cards:
       - type: heading
-        heading: Battery plan
+        heading: Battery
+      - type: markdown
+        grid_options: {columns: full}
+        text_only: true
+        content: >-
+          Left of "now": measured battery power per quarter (from the battery's counters),
+          measured net load (grid + battery) and what the plan said at the time (dashed). Right
+          of it: the plan with the forecast net load.
       - type: custom:apexcharts-card
         grid_options: {columns: full}
-        graph_span: 34h
+        graph_span: 48h
         span:
-          start: hour
+          start: day
         now:
           show: true
           label: now
         header:
           show: false
         apex_config:
-          chart: {height: 300}
+          chart:
+            height: 320
+            zoom: {enabled: true, type: x, autoScaleYaxis: false}
+            toolbar:
+              show: true
+              autoSelected: zoom
+              tools: {download: false, selection: false, zoom: true, zoomin: true, zoomout: true, pan: true, reset: true}
           legend: {show: true, position: top}
           tooltip: {shared: true, x: {format: "ddd HH:mm"}}
           plotOptions: {bar: {columnWidth: "90%"}}
@@ -212,7 +251,7 @@ sections:
               title: {text: SOC %}
         series:
           - entity: sensor.powerplanner_plan
-            extend_to: false  # no fake line past the known horizon
+            extend_to: false
             name: Discharge window (follows load up to)
             yaxis_id: w
             type: area
@@ -221,47 +260,109 @@ sections:
             stroke_width: 0
             color: "#2e9e5b"
             data_generator: |
+              const H = ((hass.states['sensor.powerplanner_history'] || {}).attributes || {}).quarters || [];
+              const P = entity.attributes.quarters || [];
+              const t0 = P.length ? Date.parse(P[0].start) : Infinity;
+              const past = H.filter(q => Date.parse(q.start) < t0);
               const cap = (entity.attributes.battery || {}).max_discharge_w || 0;
               const W = (entity.attributes.windows || []).filter(w => w.kind === 'discharge')
                 .map(w => [Date.parse(w.start), Date.parse(w.end)]);
+              const pts = past.map(q => [Date.parse(q.start), q.window === 'discharge' && q.load_w != null ? Math.min(cap, Math.max(q.load_w, 0)) : null])
+                .concat(P.map(q => { const t = Date.parse(q.start);
+                  return [t, W.some(([a, b]) => t >= a && t < b) ? Math.min(cap, Math.max(q.net_load_kwh || 0, 0) * 4000) : null]; }));
               const out = [];
-              for (const q of entity.attributes.quarters || []) {
-                const t = Date.parse(q.start);
-                const v = W.some(([a, b]) => t >= a && t < b) ? Math.min(cap, Math.max(q.net_load_kwh || 0, 0) * 4000) : null;
-                out.push([t, v], [t + 899000, v]);
-              }
+              for (const [t, v] of pts) out.push([t, v], [t + 899000, v]);
               return out;
           - entity: sensor.powerplanner_plan
             extend_to: false
-            name: Planned (DP) power
+            name: Battery (measured)
+            yaxis_id: w
+            type: column
+            color: "#3b6fd6"
+            data_generator: |
+              const H = ((hass.states['sensor.powerplanner_history'] || {}).attributes || {}).quarters || [];
+              const P = entity.attributes.quarters || [];
+              const t0 = P.length ? Date.parse(P[0].start) : Infinity;
+              const past = H.filter(q => Date.parse(q.start) < t0);
+              return past.map(q => [Date.parse(q.start), q.battery_w]);
+          - entity: sensor.powerplanner_plan
+            extend_to: false
+            name: Battery (planned)
             yaxis_id: w
             type: column
             color: "#1f6f40"
             data_generator: |
-              return (entity.attributes.quarters || []).map(q => [new Date(q.start).getTime(), q.power_w]);
+              const H = ((hass.states['sensor.powerplanner_history'] || {}).attributes || {}).quarters || [];
+              const P = entity.attributes.quarters || [];
+              const t0 = P.length ? Date.parse(P[0].start) : Infinity;
+              const past = H.filter(q => Date.parse(q.start) < t0);
+              return P.map(q => [Date.parse(q.start), q.power_w]);
           - entity: sensor.powerplanner_plan
-            extend_to: false  # no fake line past the known horizon
-            name: Household net load
+            extend_to: false
+            name: Plan at the time
+            yaxis_id: w
+            type: line
+            curve: stepline
+            stroke_width: 1
+            stroke_dash: 4
+            color: "#1f6f40"
+            data_generator: |
+              const H = ((hass.states['sensor.powerplanner_history'] || {}).attributes || {}).quarters || [];
+              const P = entity.attributes.quarters || [];
+              const t0 = P.length ? Date.parse(P[0].start) : Infinity;
+              const past = H.filter(q => Date.parse(q.start) < t0);
+              return past.map(q => [Date.parse(q.start), q.power_w]);
+          - entity: sensor.powerplanner_plan
+            extend_to: false
+            name: Net load (measured / forecast)
             yaxis_id: w
             type: line
             curve: stepline
             stroke_width: 1
             color: "#9aa0a6"
             data_generator: |
-              return (entity.attributes.quarters || []).map(q =>
-                [new Date(q.start).getTime(), q.net_load_kwh == null ? null : Math.round(q.net_load_kwh * 4000)]);
+              const H = ((hass.states['sensor.powerplanner_history'] || {}).attributes || {}).quarters || [];
+              const P = entity.attributes.quarters || [];
+              const t0 = P.length ? Date.parse(P[0].start) : Infinity;
+              const past = H.filter(q => Date.parse(q.start) < t0);
+              return past.map(q => [Date.parse(q.start), q.load_w])
+                .concat(P.map(q => [Date.parse(q.start), q.net_load_kwh == null ? null : Math.round(q.net_load_kwh * 4000)]));
           - entity: sensor.powerplanner_plan
-            extend_to: false  # no fake line past the known horizon
-            name: SOC (expected)
+            extend_to: false
+            name: SOC
             yaxis_id: soc
             type: line
             curve: straight
             stroke_width: 2
-            color: "#3b6fd6"
+            color: "#d0453a"
             data_generator: |
+              const H = ((hass.states['sensor.powerplanner_history'] || {}).attributes || {}).quarters || [];
+              const P = entity.attributes.quarters || [];
+              const t0 = P.length ? Date.parse(P[0].start) : Infinity;
+              const past = H.filter(q => Date.parse(q.start) < t0);
               const cap = (entity.attributes.battery || {}).capacity_kwh || 1;
-              return (entity.attributes.quarters || []).map(q =>
-                [new Date(q.start).getTime() + 15 * 60 * 1000, Math.round(q.soc_end_kwh / cap * 1000) / 10]);
+              const pct = kwh => kwh == null ? null : Math.round(kwh / cap * 1000) / 10;
+              return past.map(q => [Date.parse(q.start), pct(q.soc_kwh)])
+                .concat(P.map(q => [Date.parse(q.start) + 900000, pct(q.soc_end_kwh)]));
+
+  # ------------------------------------------------------------------ today so far
+  - type: grid
+    column_span: 4
+    cards:
+      - type: heading
+        heading: What happened today
+      - type: markdown
+        grid_options: {columns: full}
+        content: |
+          | When | What | Price ct | Planned | Measured | Why |
+          |---|---|---|---|---|---|
+          {%- for g in state_attr('sensor.powerplanner_history', 'segments') or []
+                if as_timestamp(g.end) > as_timestamp(today_at()) %}
+          | {{ as_timestamp(g.start) | timestamp_custom('%H:%M') }}-{{ as_timestamp(g.end) | timestamp_custom('%H:%M') }} | {{ g.mode }} | {{ g.min_price_ct }}{% if g.max_price_ct != g.min_price_ct %}-{{ g.max_price_ct }}{% endif %} | {{ '%+.2f kWh' | format(g.planned_kwh) if g.planned_kwh | abs >= 0.005 else '-' }} | {{ ('%+.2f kWh' | format(g.actual_kwh) if g.actual_kwh | abs >= 0.005 else '-') if g.actual_kwh is not none else '…' }} | {{ g.reason or '' }} |
+          {%- endfor %}
+
+          + = discharged, - = charged (AC). Measured from the battery's own counters per quarter;
+          the running quarter shows "…".
 
   # ------------------------------------------------------------------ blocks
   - type: grid

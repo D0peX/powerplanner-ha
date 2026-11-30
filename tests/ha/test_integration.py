@@ -153,6 +153,11 @@ async def test_setup_plans_in_shadow_mode(hass: HomeAssistant, amsterdam) -> Non
     segs = plan.attributes["segments"]
     assert segs and sum(g["quarters"] for g in segs) == int(plan.state)
     assert plan.attributes["battery"]["max_discharge_w"] == 1000.0  # kW entity converted
+    hist = hass.states.get("sensor.powerplanner_history")
+    assert hist is not None and int(hist.state) == 1  # the running quarter
+    q = hist.attributes["quarters"][0]
+    assert q["start"] == plan.attributes["quarters"][0]["start"] and q["reason"] and q["price_ct"] is not None
+    assert q["battery_w"] is None  # still open
     assert float(hass.states.get("sensor.powerplanner_stored_value").state) > 0
     pv = hass.states.get("sensor.powerplanner_pv_forecast_horizon")
     assert pv.attributes["tomorrow_kwh"] == pytest.approx(1.7)  # Wh converted

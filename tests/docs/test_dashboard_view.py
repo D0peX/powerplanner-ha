@@ -41,6 +41,20 @@ def _plan_state() -> dict:
                            "battery": {"capacity_kwh": 5.12, "max_discharge_w": 1000}}}
 
 
+def _history_state() -> dict:
+    """Four past quarters before the plan, plus one overlapping the plan's first quarter."""
+    t0 = 1795960800000 - 4 * 900000
+    dt = __import__("datetime")
+    rows = []
+    for i in range(5):
+        iso = dt.datetime.fromtimestamp((t0 + i * 900000) / 1000, dt.timezone.utc).isoformat()
+        rows.append({"start": iso, "mode": "DISCHARGE" if i in (1, 2) else "IDLE", "reason": "X",
+                     "window": "discharge" if i in (1, 2) else None, "power_w": 900 if i in (1, 2) else 0,
+                     "price_ct": 40.0 + i, "export_ct": 40.0, "value_ct": 35.0, "soc_kwh": 2.0,
+                     "battery_w": 1000 if i in (1, 2) else 0, "grid_w": 500, "load_w": 1500})
+    return {"entity_id": "sensor.powerplanner_history", "state": "5", "attributes": {"quarters": rows}}
+
+
 def _series():
     view = yaml.safe_load(VIEW.read_text())
     for sec in view["sections"]:
@@ -60,7 +74,8 @@ def test_view_parses_and_uses_only_powerplanner_entities():
 
 @pytest.mark.skipif(NODE is None, reason="node not installed")
 def test_chart_generators_run(tmp_path):
-    js = "const entity=" + json.dumps(_plan_state()) + ";\nconst out={};\n"
+    js = ("const entity=" + json.dumps(_plan_state()) + ";\nconst hass={states:{'sensor.powerplanner_history':"
+          + json.dumps(_history_state()) + "}};\nconst out={};\n")
     names = []
     for s in _series():
         names.append(s["name"])
@@ -75,5 +90,26 @@ def test_chart_generators_run(tmp_path):
     for name, pts in out.items():
         assert all(len(p) == 2 for p in pts), name
     win = [p for p in out["Discharge window"] if p[1] is not None]
-    assert len(win) == 8  # 4 quarters in the window, 2 points each (stepped fill)
+    assert len(win) == 12  # 2 past + 4 planned quarters in a window, 2 points each (stepped fill)
     assert [p for p in out["Grid charge"] if p[1] is not None][0][1] == 30.0
+    # Past and plan join without overlap: 4 history quarters (the 5th is the plan's first) + 8.
+    price = out["Import price"]
+    assert len(price) == 12 and [p[1] for p in price[:5]] == [40.0, 41.0, 42.0, 43.0, 30.0]
+    assert [t for t, _ in price] == sorted(t for t, _ in price)
+    assert [p[1] for p in out["Battery (measured)"]] == [0, 1000, 1000, 0]
+    assert len(out["Battery (planned)"]) == 8
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_chart_generators_run_without_history(tmp_path):
+    """Fresh install: no history entity yet, the charts still show the plan."""
+    js = "const entity=" + json.dumps(_plan_state()) + ";\nconst hass={states:{}};\nconst out={};\n"
+    for s in _series():
+        js += "out[%s]=(function(){%s})();\n" % (json.dumps(s["name"]), s["data_generator"])
+    js += "console.log(JSON.stringify(out));\n"
+    f = tmp_path / "gen.js"
+    f.write_text(js)
+    res = subprocess.run([NODE, str(f)], capture_output=True, text=True, timeout=30)
+    assert res.returncode == 0, res.stderr
+    out = json.loads(res.stdout)
+    assert len(out["Import price"]) == 8 and out["Battery (measured)"] == []

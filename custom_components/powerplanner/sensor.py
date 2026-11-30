@@ -14,11 +14,13 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
 
 from . import PowerplannerConfigEntry
 from .const import DOMAIN, SIGNAL_SETPOINT
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from .coordinator import PlannerState, PowerplannerCoordinator
+from .core.forecast import local_midnight
 from .core.summary import quarter_rows, segments
 
 CT_KWH = "ct/kWh"
@@ -163,6 +165,35 @@ class PlanSensor(CoordinatorEntity[PowerplannerCoordinator], SensorEntity):
         return _plan_attrs(self.coordinator.data)
 
 
+class HistorySensor(CoordinatorEntity[PowerplannerCoordinator], SensorEntity):
+    """What happened per quarter since yesterday 00:00 local; excluded from the recorder."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "history"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _unrecorded_attributes = frozenset({"quarters", "segments"})
+
+    def __init__(self, coordinator: PowerplannerCoordinator, device: DeviceInfo) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.config_entry.entry_id}_history"
+        self.entity_id = f"sensor.{DOMAIN}_history"
+        self._attr_device_info = device
+
+    def _since(self):
+        c = self.coordinator
+        return local_midnight(c.data.updated if c.data else dt_util.utcnow(), c.tz, -1)
+
+    @property
+    def native_value(self) -> int:
+        return len(self.coordinator.shadow.history(self._since()))
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        since = self._since()
+        sh = self.coordinator.shadow
+        return {"since": since.isoformat(), "quarters": sh.history(since), "segments": sh.segments(since)}
+
+
 class PPSensor(CoordinatorEntity[PowerplannerCoordinator], SensorEntity):
     _attr_has_entity_name = True
     entity_description: PPSensorDescription
@@ -197,6 +228,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: PowerplannerConfigEntry,
     device = device_info(entry)
     entities: list[SensorEntity] = [PPSensor(coordinator, d, device) for d in SENSORS]
     entities.append(PlanSensor(coordinator, device))
+    entities.append(HistorySensor(coordinator, device))
     entities.append(SetpointSensor(coordinator, device))
     entities.append(ControlSensor(coordinator, device))
     async_add_entities(entities)

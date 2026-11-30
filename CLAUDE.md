@@ -714,6 +714,14 @@ First active morning (30 Nov): a Supervisor-user client (Node-RED or n8n add-on)
 to disable every 5 minutes (logbook `context_user_id`); the verify loop re-enabled it after
 10-20 s each time. Single-writer violation not caught by the `switch.omnibattery*` check.
 
+v0.4.5 (30 Nov 2026): **past next to plan on the dashboard.** The shadow log (7 days, Store) now
+also keeps reason, DP power, export price, stored value, SOC at start, window kind and the
+measured grid energy (P1 samples from the follower tick, step-wise, gaps > 120 s skipped, shown
+only with >= half a quarter sampled). `sensor.powerplanner_history` (attributes not recorded)
+publishes quarters and segments since yesterday 00:00 local. The view's charts run from today
+00:00 to the plan end (measured battery power vs plan at the time) with apexcharts zoom/pan, plus
+a "What happened today" table (planned vs measured kWh per block).
+
 Known gaps (next steps):
 - Load profile is net load (PV of past days included), PV forecast is subtracted again:
   underestimates daytime load on sunny days. Planned discharge shows ~922 W instead of 1000 W

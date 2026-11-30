@@ -1,13 +1,19 @@
-"""Shadow log: what the plan wanted per quarter versus what the battery actually did.
+"""Quarter log: what the plan wanted per quarter versus what the battery actually did.
 
-Pure Python. The HA layer feeds the battery's lifetime counters at each quarter boundary.
+Pure Python. The HA layer opens a quarter with the decision (mode, reason, prices, stored
+value, SOC), feeds grid-meter samples during the quarter and the battery's lifetime counters at
+each boundary. `history()` and `segments()` give the dashboard the past next to the plan.
+Fields added after v0.4.3 are optional so stored logs from older versions still load.
 """
 
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import List, Optional
+
+QUARTER_S = 900.0
+MAX_SAMPLE_GAP_S = 120.0  # a longer meter silence is not integrated (unknown, not zero)
 
 
 @dataclass
@@ -18,6 +24,14 @@ class ShadowEntry:
     price_imp: float
     actual_charge_kwh: Optional[float] = None
     actual_discharge_kwh: Optional[float] = None
+    reason: Optional[str] = None
+    dp_power_w: Optional[float] = None    # the DP's power for the quarter (before windows)
+    price_exp: Optional[float] = None
+    value_eur: Optional[float] = None     # stored value after the quarter, EUR/kWh
+    soc_kwh: Optional[float] = None       # at quarter start
+    window: Optional[str] = None          # "discharge" | "absorb" | None
+    grid_kwh: Optional[float] = None      # measured net grid energy (+ import) over grid_s
+    grid_s: float = 0.0
 
     @property
     def planned_kwh(self) -> float:
@@ -37,13 +51,37 @@ class ShadowLog:
         self.max_entries = max_entries
         self.entries: List[ShadowEntry] = [ShadowEntry(**e) for e in (entries or [])]
         self._counters: Optional[tuple] = None  # (charge_total, discharge_total) at last boundary
+        self._grid_prev: Optional[tuple] = None  # (time, W) of the last grid sample
 
-    def open_quarter(self, start: datetime, mode: str, power_w: float, price_imp: float) -> None:
+    def open_quarter(self, start: datetime, mode: str, power_w: float, price_imp: float, *,
+                     reason: Optional[str] = None, dp_power_w: Optional[float] = None,
+                     price_exp: Optional[float] = None, value_eur: Optional[float] = None,
+                     soc_kwh: Optional[float] = None, window: Optional[str] = None) -> None:
         iso = start.isoformat()
         if self.entries and self.entries[-1].start == iso:
             return
-        self.entries.append(ShadowEntry(iso, mode, round(power_w, 1), round(price_imp, 5)))
+        r = (lambda v, n: None if v is None else round(v, n))
+        self.entries.append(ShadowEntry(iso, mode, round(power_w, 1), round(price_imp, 5),
+                                        reason=reason, dp_power_w=r(dp_power_w, 1),
+                                        price_exp=r(price_exp, 5), value_eur=r(value_eur, 5),
+                                        soc_kwh=r(soc_kwh, 3), window=window))
         del self.entries[:-self.max_entries]
+
+    def add_grid_sample(self, t: datetime, p1_w: float) -> None:
+        """Grid power sample (+ import). Each value holds until the next sample (step-wise)."""
+        prev = self._grid_prev
+        self._grid_prev = (t, p1_w)
+        if prev is None or not self.entries:
+            return
+        t0, w0 = prev
+        dt = (t - t0).total_seconds()
+        if dt <= 0 or dt > MAX_SAMPLE_GAP_S:
+            return
+        e = self.entries[-1]
+        if t0 < datetime.fromisoformat(e.start):
+            return  # sample interval started before this quarter was opened
+        e.grid_kwh = (e.grid_kwh or 0.0) + w0 * dt / 3.6e6  # not rounded: thousands of small steps
+        e.grid_s += dt
 
     def close_quarter(self, charge_total: Optional[float], discharge_total: Optional[float]) -> None:
         """Called at a boundary, before open_quarter: fill the previous quarter's actuals."""
@@ -68,6 +106,59 @@ class ShadowLog:
             "planned_charge_kwh": round(sum(max(-e.planned_kwh, 0) for e in done), 3),
             "actual_charge_kwh": round(sum(e.actual_charge_kwh for e in done), 3),
         }
+
+    def history(self, since: datetime) -> List[dict]:
+        """Closed and open quarters since `since`, in the plan's units (ct, W, kWh).
+
+        battery_w: measured average AC power (+ discharge) from the counters, None while open.
+        grid_w: measured average grid power (+ import), None if under half the quarter sampled.
+        load_w: household net load (load - PV) = grid_w + battery_w.
+        """
+        out = []
+        for e in self.entries:
+            t = datetime.fromisoformat(e.start)
+            if t < since:
+                continue
+            bw = None if e.actual_net_kwh is None else round(e.actual_net_kwh / 0.25 * 1000)
+            gw = (round(e.grid_kwh / e.grid_s * 3.6e6) if e.grid_kwh is not None
+                  and e.grid_s >= QUARTER_S / 2 else None)
+            ct = (lambda v: None if v is None else round(v * 100, 1))
+            out.append({
+                "start": e.start, "mode": e.planned_mode, "reason": e.reason, "window": e.window,
+                "power_w": e.dp_power_w if e.dp_power_w is not None else e.planned_power_w,
+                "dispatch_w": e.planned_power_w, "price_ct": ct(e.price_imp),
+                "export_ct": ct(e.price_exp), "value_ct": ct(e.value_eur), "soc_kwh": e.soc_kwh,
+                "battery_w": bw, "grid_w": gw,
+                "load_w": None if bw is None or gw is None else gw + bw,
+            })
+        return out
+
+    def segments(self, since: datetime) -> List[dict]:
+        """Runs of quarters with the same mode and reason: planned vs measured battery energy."""
+        segs: List[dict] = []
+        for h in self.history(since):
+            end = (datetime.fromisoformat(h["start"]) + timedelta(minutes=15)).isoformat()
+            planned = (h["power_w"] or 0) / 4000
+            actual = None if h["battery_w"] is None else h["battery_w"] / 4000
+            last = segs[-1] if segs else None
+            if last and last["mode"] == h["mode"] and last["reason"] == h["reason"] and last["end"] == h["start"]:
+                last["end"] = end
+                last["quarters"] += 1
+                last["planned_kwh"] += planned
+                last["_prices"].append(h["price_ct"])
+                if actual is not None:
+                    last["actual_kwh"] = (last["actual_kwh"] or 0.0) + actual
+            else:
+                segs.append({"start": h["start"], "end": end, "mode": h["mode"], "reason": h["reason"],
+                             "quarters": 1, "planned_kwh": planned, "actual_kwh": actual,
+                             "_prices": [h["price_ct"]]})
+        for g in segs:
+            p = [v for v in g.pop("_prices") if v is not None]
+            g["min_price_ct"] = min(p) if p else None
+            g["max_price_ct"] = max(p) if p else None
+            g["planned_kwh"] = round(g["planned_kwh"], 3)
+            g["actual_kwh"] = None if g["actual_kwh"] is None else round(g["actual_kwh"], 3)
+        return segs
 
     def to_list(self) -> List[dict]:
         return [asdict(e) for e in self.entries]

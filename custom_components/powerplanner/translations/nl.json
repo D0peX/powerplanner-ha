@@ -238,6 +238,9 @@
       "plan": {
         "name": "Plan"
       },
+      "history": {
+        "name": "Historie"
+      },
       "setpoint": {
         "name": "Stuurwaarde"
       },
