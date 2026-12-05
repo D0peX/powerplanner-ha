@@ -1,8 +1,10 @@
 # Dashboard: see what the planner decided and why
 
 **Complete view:** [powerplanner-view.yaml](powerplanner-view.yaml) is a full dashboard view
-(sections layout): current state, a price chart that marks where the battery charges and
-discharges, a battery power chart (with net load), a SOC chart, the plan in blocks, and the economics.
+(sections layout): current state and controls, a price chart that marks where the battery
+charges and discharges, a battery power chart (with net load), a SOC chart, "What happened today"
+(planned vs measured per block), "Savings" (per day, from the meter), the plan in blocks and the
+economics.
 Needs [apexcharts-card](https://github.com/RomRider/apexcharts-card) from HACS.
 Existing dashboard: *Edit dashboard* > *+* (add view) > three dots > *Edit in YAML*, paste the
 file. New dashboard: create it, open the *Raw configuration editor* and put the file under
@@ -53,7 +55,11 @@ How to read the chart: the battery discharges where the **price line** rises abo
 **stored-value line** by more than wear, and charges where price / efficiency falls below it.
 Where the two lines stay close, it does nothing: the gap does not pay for losses and wear.
 
-## Chart (apexcharts-card, HACS)
+## Chart (apexcharts-card, HACS), minimal
+
+Prices and the value of a stored kWh for the plan horizon, one y-axis. For battery power and
+SOC use separate charts (see the full view): one axis per chart keeps them aligned and readable.
+Set the axis in `apex_config.yaxis` (an object), not in the card's `yaxis:` list (see above).
 
 ```yaml
 type: custom:apexcharts-card
@@ -67,31 +73,12 @@ now:
   show: true
   label: now
 apex_config:
-  legend:
-    show: true
-  tooltip:
-    shared: true
-yaxis:
-  - id: price
-    decimals: 0
-    apex_config:
-      title: {text: ct/kWh}
-  - id: power
-    opposite: true
-    decimals: 0
-    apex_config:
-      title: {text: W (+ discharge / - charge)}
-  - id: soc
-    opposite: true
-    min: 0
-    max: 100
-    decimals: 0
-    apex_config:
-      title: {text: SOC %}
+  legend: {show: true}
+  tooltip: {shared: true}
+  yaxis: {title: {text: ct/kWh}, decimalsInFloat: 0}
 series:
   - entity: sensor.powerplanner_plan
     name: Import price
-    yaxis_id: price
     type: line
     curve: stepline
     stroke_width: 2
@@ -99,29 +86,12 @@ series:
       return (entity.attributes.quarters || []).map(q => [new Date(q.start).getTime(), q.price_ct]);
   - entity: sensor.powerplanner_plan
     name: Value of a stored kWh
-    yaxis_id: price
     type: line
     curve: stepline
     stroke_width: 1
     stroke_dash: 4
     data_generator: |
       return (entity.attributes.quarters || []).map(q => [new Date(q.start).getTime(), q.value_ct]);
-  - entity: sensor.powerplanner_plan
-    name: Battery power
-    yaxis_id: power
-    type: column
-    data_generator: |
-      return (entity.attributes.quarters || []).map(q => [new Date(q.start).getTime(), q.power_w]);
-  - entity: sensor.powerplanner_plan
-    name: SOC (expected)
-    yaxis_id: soc
-    type: line
-    curve: smooth
-    stroke_width: 2
-    data_generator: |
-      const cap = (entity.attributes.battery || {}).capacity_kwh || 1;
-      return (entity.attributes.quarters || []).map(q =>
-        [new Date(q.start).getTime() + 15 * 60 * 1000, Math.round(q.soc_end_kwh / cap * 1000) / 10]);
 ```
 
 ## Plan as text (Markdown card, built in)
@@ -135,7 +105,7 @@ content: |
   | When | What | Price ct | Battery | Why |
   |---|---|---|---|---|
   {%- for g in state_attr('sensor.powerplanner_plan', 'segments') or [] %}
-  | {{ as_timestamp(g.start) | timestamp_custom('%a %H:%M') }}-{{ as_timestamp(g.end) | timestamp_custom('%H:%M') }} | {{ g.mode }} | {{ g.min_price_ct }}-{{ g.max_price_ct }} | {{ '%+.2f' | format(g.battery_kwh) }} kWh | {{ g.explanation }} |
+  | {{ as_timestamp(g.start) | timestamp_custom('%a %H:%M') }}-{{ as_timestamp(g.end) | timestamp_custom('%H:%M') }} | {{ g.mode }} | {{ g.min_price_ct }}-{{ g.max_price_ct }} | {{ ('discharge %.2f kWh' | format(g.battery_kwh) if g.battery_kwh > 0 else 'charge %.2f kWh' | format(-g.battery_kwh)) if g.battery_kwh | abs >= 0.005 else '-' }} | {{ g.explanation }} |
   {%- endfor %}
 
   Expected saving over the horizon: EUR {{ states('sensor.powerplanner_expected_savings') }}
@@ -155,7 +125,10 @@ The explanation of a block is that of its first quarter.
   update, at most every 5 s, it computes the battery setpoint for this quarter. In a discharge
   window it covers the household load up to the power limit and never exports; in a PV window
   (or when unforecast PV surplus is worth storing) it charges from surplus only, never from the
-  grid. Shadow mode: computed and shown, never sent to the battery.
+  grid. Shadow mode: computed and shown, never sent to the battery. Without the grid meter,
+  battery power or SOC it gives 0 W and `sensor.powerplanner_control` shows `no_data`.
+- **Savings** are booked at every quarter boundary (meter registers and battery counters);
+  yesterday's hindsight comparison is computed once the day is complete.
 - No `replan_threshold` yet: a new plan replaces the old one every quarter, even if it is only
   marginally different (known gap).
 

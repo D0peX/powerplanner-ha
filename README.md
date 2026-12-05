@@ -180,11 +180,12 @@ The device page separates what happens from what you can set.
 |---|---|
 | `sensor.powerplanner_mode` | Strategy now: IDLE, SELF_CONSUME, ABSORB_PV, CHARGE_GRID, DISCHARGE |
 | `sensor.powerplanner_setpoint` | What the battery is (or in shadow mode would be) told now, in W (+ = discharge) |
-| `sensor.powerplanner_control` | shadow, active, refused (with the reason) or mismatch (the battery did not confirm) |
+| `sensor.powerplanner_control` | shadow, active, refused (with the reason), mismatch (the battery did not confirm) or no_data (meter, battery power or SOC unavailable: the battery idles, the reason says since when) |
 | `sensor.powerplanner_planned_power` | Power the plan has for this quarter |
 | `sensor.powerplanner_reason` / `_explanation` | Stable reason code plus a sentence |
 | `sensor.powerplanner_stored_value` | What one more stored kWh is worth from now on (this drives decisions) |
 | `sensor.powerplanner_expected_savings` | Plan vs. the same horizon without a battery |
+| `sensor.powerplanner_savings_today` / `_total` | Realised saving vs. no battery, incl. wear, from the meter registers and battery counters; the total feeds HA's statistics (per day/month/year), its `days` attribute holds a day table incl. "of best possible" (the day replayed with hindsight) |
 
 **Configuration** (change live, no restart)
 
@@ -197,12 +198,16 @@ The device page separates what happens from what you can set.
 | `number.powerplanner_wear_ct`, `_eta_rt` | Battery wear per discharged kWh, round-trip efficiency |
 
 **Diagnostic**: margin now, stored cost (what the energy in the battery cost; shown, never
-used for decisions), terminal value, efficiency, horizon end, solar forecast, shadow agreement,
-and `sensor.powerplanner_plan` with every quarter, the blocks and the windows in its attributes.
+used for decisions), terminal value, efficiency (measured or setting, with
+`select.powerplanner_efficiency_source`), standby loss (measured), horizon end, solar forecast,
+shadow agreement, `sensor.powerplanner_plan` with every quarter, the blocks and the windows in its
+attributes, and `sensor.powerplanner_history` with what happened per quarter since yesterday.
 
-A complete dashboard view (price chart with windows, battery chart, plan in blocks, controls)
-is in [docs/powerplanner-view.yaml](docs/powerplanner-view.yaml); paste it into any dashboard
-(see [docs/dashboard.md](docs/dashboard.md)). It needs apexcharts-card from HACS.
+A complete dashboard view is in [docs/powerplanner-view.yaml](docs/powerplanner-view.yaml):
+current state and controls, three aligned charts from 12 h back to 24 h ahead (prices with the
+charge/discharge windows, battery power with net load, SOC), what happened today, savings per
+day, the plan in blocks and the economics. Paste it into any dashboard (see
+[docs/dashboard.md](docs/dashboard.md)); it needs apexcharts-card from HACS.
 
 ## Controller response
 
@@ -222,7 +227,7 @@ exchange. These are starting values, to be tuned once battery response times are
 **Shadow by default.** Powerplanner reads, plans and explains and never writes to a device, so
 it is safe next to any other energy management system.
 
-**Active control** (v0.4) is an explicit choice on the device page and currently supports
+**Active control** is an explicit choice on the device page and currently supports
 Marstek Venus via the fonske Modbus TCP package:
 
 - Refused, with the reason, while another controller is on or control entities are missing
@@ -230,6 +235,10 @@ Marstek Venus via the fonske Modbus TCP package:
 - Every command is checked against the battery's register read-back and re-sent on mismatch.
 - Back to shadow, integration unload or Home Assistant stop: the battery is set to stop at
   0 W and stays idle.
+- Grid meter, battery power or SOC unavailable (after holding the last value 15 min): the
+  battery idles, never guesses. `sensor.powerplanner_control` shows `no_data` with the reason,
+  the plan gets a warning, and after 10 more minutes a Home Assistant notification appears that
+  disappears once the data is back.
 - Not yet verified: whether a running command expires on its own if Home Assistant crashes
   hard, and how fast the battery responds.
 
@@ -244,7 +253,11 @@ HACS: open the three-dots menu, then *Custom repositories*. Add
 `https://github.com/D0peX/powerplanner-ha` as type *Integration*, install *Powerplanner*,
 restart Home Assistant, and add the integration under Settings > Devices & services.
 
-Setup detects known connectors and fills in the entities:
+The first screen asks what you want: **plan and control my battery**, or **no battery yet: how
+many do I need?** (sizing, see [docs/sizing.md](docs/sizing.md)). One planner per Home Assistant;
+a sizing entry can be added next to it, e.g. to see whether a second unit pays off.
+
+Planning setup detects known connectors and fills in the entities:
 
 - **Prices:** Tibber (`tibber.get_prices`, 15-minute, all-in), or any sensor with price-list
   attributes (e.g. Nord Pool).

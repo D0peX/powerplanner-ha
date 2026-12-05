@@ -731,9 +731,12 @@ v0.4.5 (30 Nov 2026): **past next to plan on the dashboard.** The shadow log (7 
 also keeps reason, DP power, export price, stored value, SOC at start, window kind and the
 measured grid energy (P1 samples from the follower tick, step-wise, gaps > 120 s skipped, shown
 only with >= half a quarter sampled). `sensor.powerplanner_history` (attributes not recorded)
-publishes quarters and segments since yesterday 00:00 local. The view's charts run from today
-00:00 to the plan end (measured battery power vs plan at the time) with apexcharts zoom/pan, plus
-a "What happened today" table (planned vs measured kWh per block).
+publishes quarters and segments since yesterday 00:00 local. Dashboard (revised 30 Nov after a
+headless-Chrome render with the installed apexcharts-card): three aligned charts (prices + windows,
+battery power + net load, SOC), 12 h back to 24 h ahead, one `apex_config.yaxis` object per chart
+(the card's `yaxis:` list multiplies `minWidth` per series), no `chart.group` (it copies options
+between charts), reset range via `EVAL:` xaxis min/max; charge orange / discharge green; words
+instead of +/- in the tables; a "What happened today" table (planned vs measured kWh per block).
 
 v0.4.6 (5 Dec 2026): **realised savings** (`core/savings.py`).
 - Per quarter from the meter registers (import/export deltas, now logged in the shadow log next to
@@ -786,27 +789,30 @@ Known gaps (next steps):
   underestimates daytime load on sunny days. Planned discharge shows ~922 W instead of 1000 W
   (SOC-grid quantisation, same root cause as the label flapping).
 - Load/PV forecast (backtest uses perfect foresight); P50/P90.
-- Tariff profile: `core/tariff.py` done (test 20); still to wire into a price connector and
-  to confirm components against a real 2027 invoice (EB 2027, export VAT, feed-in costs).
+- Tariff profile: wired (`tariff_mode`, `core.tariff.nl_profile`); still to confirm against a real
+  2027 invoice (export VAT, behaviour when the monthly subtotal turns negative).
 - Terminal value can become 0 on low/negative-price horizons (violates "never zero"); needs
   typical next-day shape.
 - SELF_CONSUME vs DISCHARGE label flips due to SOC-grid quantisation; mode derivation needs a
   tolerance or a controller-level merge.
-- Not yet: `alternatives_considered`, plan stability/replan_threshold (17), stale data (12),
-  restart safety (23), efficiency per power band. These belong in the coordinator layer.
+- Not yet: `alternatives_considered`, plan stability/replan_threshold (17), efficiency per power band.
+  Done: stale prices -> safe mode and blips held (12, HA tests), stop on HA stop/unload (23);
+  unverified: whether a forcible command expires if HA crashes hard (no stop event).
+- Sizing: only Tibber statistics and price-sensor statistics as price history (EnergyZero/EasyEnergy
+  depth unverified); hourly data; 3 units can score below 2 (standby 7 W/unit plus a 0.15 kWh SOC
+  step); calendar life default 10 years is an assumption.
 
 ## 11. Open questions for the maintainer
 
-Decided: SELF_CONSUME and NET_ZERO merged; wear = user value or purchase price / (warranty
+Decided: OmniBattery disabled (28 Nov 2026); SELF_CONSUME and NET_ZERO merged; wear = user value or purchase price / (warranty
 cycles x usable kWh); power limits come from the connector; group limit out of scope v1;
 license MIT; billing per quarter (EPEX); `git init` only once the foundation is agreed.
 
 Still open:
 - Calendar warranty (years, end-of-life capacity) of the Venus E 3.0, to judge whether wear is
-  cycle- or calendar-limited.
+  cycle- or calendar-limited. Now also the sizing default (`unit_calendar_years` 10, assumed).
 - Are the Marstek lifetime counters AC or DC side?
 - What does the device do when RS485 control is disabled with work mode `manual` (schedule 43100-43129 contents)?
-- When can the old EMS (OmniBattery) be disabled for active control?
 - VAT on export in 2027 (Tibber mail says "without VAT"; example invoice nets it) and when the
   monthly subtotal turns negative: confirm with the first real 2027 invoice.
 - Strategy label set (section 3).
