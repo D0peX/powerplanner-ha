@@ -338,6 +338,55 @@ async def test_active_mode_writes_discharge_to_marstek_and_stops_on_unload(hass,
     assert (c["forcible"], "stop") in writes, "unload leaves the battery idle, never a running forcible"
 
 
+async def test_missing_meter_is_visible_and_notified(hass, amsterdam, writes, freezer, monkeypatch) -> None:
+    """1-2 Dec 2026: the P1 meter was unavailable for 40 h, control idled the battery and still
+    said "following plan". Now: control state no_data with the reason, a plan warning, a
+    notification after 10 minutes, dismissed once the meter is back."""
+    from datetime import timedelta
+
+    from homeassistant.components import persistent_notification
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+    from custom_components.powerplanner.core.dispatch import Dispatch
+    from custom_components.powerplanner.core.models import Mode
+
+    notes: list = []
+    monkeypatch.setattr(persistent_notification, "async_create",
+                        lambda hass, msg, title=None, notification_id=None: notes.append(("create", msg)))
+    monkeypatch.setattr(persistent_notification, "async_dismiss",
+                        lambda hass, notification_id: notes.append(("dismiss", notification_id)))
+    entry = await _active_setup(hass)
+    coord = entry.runtime_data
+    await hass.services.async_call("select", "select_option", {
+        "entity_id": "select.powerplanner_operating_mode", "option": "active"}, blocking=True)
+    hass.states.async_set(f"{DSMR}_power_consumption", "unavailable")
+    freezer.tick(timedelta(minutes=16))  # beyond the 15-minute hold of the last valid value
+    coord.data.dispatch = Dispatch(Mode.CHARGE_GRID, False, -1500, coord.data.soc_kwh + 1.0)
+    coord.update_setpoint()
+    await hass.async_block_till_done()
+    ctl = hass.states.get("sensor.powerplanner_control")
+    assert ctl.state == "no_data"
+    assert ctl.attributes["reason"].startswith("grid meter unavailable since")
+    assert "plan not executed" in ctl.attributes["reason"]
+    assert hass.states.get("sensor.powerplanner_setpoint").attributes["reason"].startswith("grid meter")
+    c = marstek_battery("m1")["control"]
+    assert (c["forcible"], "charge") not in writes, "no charging without the meter (safety rule kept)"
+    assert notes == []  # not yet: a short outage does not notify
+
+    freezer.tick(timedelta(minutes=11))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert notes and notes[0][0] == "create" and "grid meter unavailable" in notes[0][1]
+    await coord.async_refresh()
+    assert any("grid meter unavailable" in w for w in coord.data.warnings)
+
+    hass.states.async_set(f"{DSMR}_power_consumption", "1.2", {"unit_of_measurement": "kW"})
+    coord.update_setpoint()
+    await hass.async_block_till_done()
+    assert notes[-1][0] == "dismiss"
+    assert hass.states.get("sensor.powerplanner_control").state in ("active", "mismatch")
+
+
 async def test_active_mode_refused_while_other_ems_on(hass, amsterdam, writes) -> None:
     hass.states.async_set("switch.omnibattery_control", "on")
     entry = await _active_setup(hass)

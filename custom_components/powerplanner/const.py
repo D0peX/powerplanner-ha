@@ -132,3 +132,6 @@ EFFICIENCY_DAYS = 10  # recorder default purge_keep_days
 LIVE_KEYS = {"operating_mode", "controller_response", "min_margin_ct", "window_tol_ct", "wear_ct", "eta_rt", "efficiency_source"}
 # Entities of other battery controllers; any of them "on" blocks active control (single writer).
 FOREIGN_WRITER_PREFIXES = ("switch.omnibattery",)
+
+# Live data (meter, battery power, SOC) missing this long -> persistent notification.
+MISSING_NOTIFY_S = 600

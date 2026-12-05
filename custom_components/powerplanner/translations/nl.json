@@ -250,7 +250,8 @@
           "shadow": "Meekijken",
           "active": "Actief",
           "refused": "Geweigerd",
-          "mismatch": "Terugmelding wijkt af"
+          "mismatch": "Terugmelding wijkt af",
+          "no_data": "Live gegevens ontbreken"
         }
       },
       "savings_today": {

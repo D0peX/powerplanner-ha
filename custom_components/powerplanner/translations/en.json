@@ -250,7 +250,8 @@
           "shadow": "Shadow",
           "active": "Active",
           "refused": "Refused",
-          "mismatch": "Read-back mismatch"
+          "mismatch": "Read-back mismatch",
+          "no_data": "Live data missing"
         }
       },
       "savings_today": {

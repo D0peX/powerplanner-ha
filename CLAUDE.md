@@ -751,8 +751,12 @@ v0.4.6 (5 Dec 2026): **realised savings** (`core/savings.py`).
 - Live incident 1-2 Dec: the Pi's ser2net did not start its port after a reboot (multi-line
   `connector` in ser2net.yaml), DSMR unavailable for 40 h, control silently at 0 W while
   `sensor.powerplanner_control` said "following plan" (13.7 kWh planned charging, 0 done). Fixed on
-  the Pi; the visibility gap in the plugin is still open (proposal: control reason + plan warning +
-  persistent notification after 10 min without meter).
+  the Pi. Visibility fixed (v0.4.7): `sensor.powerplanner_control` state `no_data` with the reason
+  ("grid meter unavailable since 1 Dec 01:36: battery idle (0 W), plan not executed"), the same text
+  as a plan warning (dashboard "Now" card), a persistent notification after 10 min (`MISSING_NOTIFY_S`)
+  that is dismissed on recovery. The last valid value is still held 15 min first, so the
+  notification comes ~25 min after the meter drops. The safety rule stays: no charging or
+  discharging without the meter.
 
 Known gaps (next steps):
 - Load profile is net load (PV of past days included), PV forecast is subtracted again:

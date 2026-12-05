@@ -319,12 +319,13 @@ class SetpointSensor(CoordinatorEntity[PowerplannerCoordinator], SensorEntity):
 
 
 class ControlSensor(CoordinatorEntity[PowerplannerCoordinator], SensorEntity):
-    """Who drives the battery: shadow, active, refused (with reason) or mismatch (read-back)."""
+    """Who drives the battery: shadow, active, refused (with reason), mismatch (read-back) or no_data
+    (meter, battery power or SOC unavailable: battery idles, reason says since when)."""
 
     _attr_has_entity_name = True
     _attr_translation_key = "control"
     _attr_device_class = SensorDeviceClass.ENUM
-    _attr_options = ["shadow", "active", "refused", "mismatch"]
+    _attr_options = ["shadow", "active", "refused", "mismatch", "no_data"]
 
     def __init__(self, coordinator: PowerplannerCoordinator, device: DeviceInfo) -> None:
         super().__init__(coordinator)

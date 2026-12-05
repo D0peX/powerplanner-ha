@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from homeassistant.components import persistent_notification
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.history import state_changes_during_period
 from homeassistant.components.recorder.statistics import statistics_during_period
@@ -21,7 +22,8 @@ from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.event import async_track_state_change_event, async_track_time_change
+from homeassistant.helpers.event import (async_call_later, async_track_state_change_event,
+                                         async_track_time_change)
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
@@ -39,6 +41,7 @@ from .const import (
     PROFILE_DAYS, PROFILE_REFRESH_HOURS, PUBLISH_HOUR, STORAGE_VERSION, VALUE_MAX_AGE_MINUTES,
     CONF_WINDOW_TOL_CT, FOLLOW_MIN_INTERVAL_S, SIGNAL_SETPOINT, CONF_IMPORT_POWER,
     CONF_OPERATING_MODE, CONF_RESPONSE, FOREIGN_WRITER_PREFIXES, CONF_ETA_SOURCE, EFFICIENCY_DAYS,
+    MISSING_NOTIFY_S,
 )
 from .core import reasons
 from .core.dispatch import Dispatch, Window, dispatch_for, windows
@@ -127,6 +130,11 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         self._profile_at: datetime | None = None
         self._last_valid: dict[str, tuple[float, datetime]] = {}
         self.shadow = ShadowLog()
+        # Live inputs the follower needs; while any is missing the battery idles (never guess).
+        self.missing: list[str] = []
+        self.missing_since: datetime | None = None
+        self._missing_timer: Any = None
+        self._missing_notified = False
         self.days: list[dict[str, Any]] = []  # realised money per local day (core/savings.py)
         self._days_seeded = False
         self.tracker: StoredCostTracker | None = None
@@ -160,6 +168,7 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
     def start_schedule(self) -> None:
         unsub = async_track_time_change(self.hass, self._on_tick, minute=[0, 15, 30, 45], second=5)
         self.config_entry.async_on_unload(unsub)
+        self.config_entry.async_on_unload(self._cancel_missing_timer)
         watch = [e for e in (self.cfg.get(CONF_IMPORT_POWER), self.cfg.get(CONF_EXPORT_POWER)) if e]
         watch += [b["power"] for b in self._batteries() if b.get("power")]
         self.config_entry.async_on_unload(self.async_add_listener(self.update_setpoint))
@@ -191,9 +200,12 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
             exp = self._num(self.cfg.get(CONF_EXPORT_POWER), "power") or 0.0
             batt = self._battery_power()
             soc = self._soc_now()
-            if imp is None or batt is None or soc is None:
+            self._set_missing([n for n, v in (("grid meter", imp), ("battery power", batt), ("battery SOC", soc))
+                               if v is None])
+            if self.missing:
                 # Cannot follow without the meter: idle rather than guess.
-                new = {"watts": 0 if d.power_w else None, "reason": "meter or battery unavailable"}
+                new = {"watts": 0 if d.power_w else None,
+                       "reason": f"{', '.join(self.missing)} unavailable: battery idle"}
             else:
                 p1 = imp - exp
                 self.shadow.add_grid_sample(dt_util.utcnow(), p1)
@@ -255,9 +267,12 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         bad = self.controller.verify()
         if watts is None:  # no setpoint (no plan, no meter): idle, never guess
             watts = 0.0
-        self.control = {"state": "mismatch" if bad else "active", "reason": (
-            f"read-back differs on {', '.join(bad)}: re-sent" if bad else "following plan"),
-            **self.controller.status()}
+        if self.missing:
+            self.control = {"state": "no_data", "reason": self.missing_text(), **self.controller.status()}
+        else:
+            self.control = {"state": "mismatch" if bad else "active", "reason": (
+                f"read-back differs on {', '.join(bad)}: re-sent" if bad else "following plan"),
+                **self.controller.status()}
         if self._control_busy:
             return
         self._control_busy = True
@@ -268,6 +283,53 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
             finally:
                 self._control_busy = False
         self.hass.async_create_task(run(), eager_start=True)
+
+    # ---------------------------------------------------------------- missing live data
+    def missing_text(self) -> str:
+        since = "" if self.missing_since is None else (
+            " since " + dt_util.as_local(self.missing_since).strftime("%d %b %H:%M"))
+        what = "battery idle (0 W), plan not executed" if self.cfg.get(CONF_OPERATING_MODE) == "active" \
+            else "setpoint and measured savings not recorded"
+        return f"{', '.join(self.missing)} unavailable{since}: {what}"
+
+    @callback
+    def _set_missing(self, missing: list[str]) -> None:
+        """Track which live input is missing; notify after MISSING_NOTIFY_S, dismiss on recovery."""
+        if missing == self.missing:
+            return
+        self.missing = missing
+        if missing and self.missing_since is None:
+            self.missing_since = dt_util.utcnow()
+            self._missing_timer = async_call_later(self.hass, MISSING_NOTIFY_S, self._notify_missing)
+        elif not missing:
+            self.missing_since = None
+            if self._missing_timer is not None:
+                self._missing_timer()
+                self._missing_timer = None
+            if self._missing_notified:
+                persistent_notification.async_dismiss(self.hass, self._notification_id)
+                self._missing_notified = False
+
+    @callback
+    def _cancel_missing_timer(self) -> None:
+        if self._missing_timer is not None:
+            self._missing_timer()
+            self._missing_timer = None
+
+    @property
+    def _notification_id(self) -> str:
+        return f"{DOMAIN}_{self.config_entry.entry_id}_missing_data"
+
+    @callback
+    def _notify_missing(self, _now: datetime) -> None:
+        self._missing_timer = None
+        if not self.missing:
+            return
+        persistent_notification.async_create(
+            self.hass, f"Powerplanner: {self.missing_text()}. Check the entities in the integration's "
+            "settings (for a P1 meter also the reader or its network connection).",
+            title="Powerplanner: live data missing", notification_id=self._notification_id)
+        self._missing_notified = True
 
     async def async_stop_control(self, release: bool = False) -> None:
         """Leave the battery idle (forcible stop). release=True hands it back to its own mode."""
@@ -837,6 +899,8 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
                 soc_kwh=state.soc_kwh,
                 window=None if d is None or d.window is None else d.window.kind)
         state.shadow_summary = self.shadow.summary()
+        if self.missing:
+            state.warnings.append(self.missing_text())
         try:
             self._update_days(now, state)
         except Exception as err:  # noqa: BLE001 - a reporting error must not stop planning
