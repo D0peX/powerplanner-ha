@@ -252,6 +252,12 @@
           "refused": "Refused",
           "mismatch": "Read-back mismatch"
         }
+      },
+      "savings_today": {
+        "name": "Savings today"
+      },
+      "savings_total": {
+        "name": "Savings total"
       }
     },
     "select": {

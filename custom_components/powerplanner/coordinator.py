@@ -51,6 +51,7 @@ from .core.forecast import (LoadProfile, build_intervals, build_load_profile, ex
 from .core.models import QUARTER, BatterySpec, Interval, Plan, PlannerConfig, QuarterPlan
 from .core.planner import plan as run_plan
 from .core.prices import parse_price_list, parse_tibber_get_prices, to_quarters
+from .core.savings import day_summary, merge_days
 from .core.shadow import ShadowLog
 from .core.solar import p90_from_p50, solar_noon, spread_total
 from .core.standby import StandbyEstimate, estimate_standby_w
@@ -126,6 +127,8 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         self._profile_at: datetime | None = None
         self._last_valid: dict[str, tuple[float, datetime]] = {}
         self.shadow = ShadowLog()
+        self.days: list[dict[str, Any]] = []  # realised money per local day (core/savings.py)
+        self._days_seeded = False
         self.tracker: StoredCostTracker | None = None
         self._tracker_counters: tuple[float, float] | None = None
         self._tracker_estimated = True
@@ -147,6 +150,7 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
     async def async_load(self) -> None:
         data = await self._store.async_load() or {}
         self.shadow = ShadowLog(entries=data.get("shadow", []))
+        self.days = list(data.get("days", []))
         t = data.get("tracker")
         if t:
             self.tracker = StoredCostTracker(t["eta_c"], t["eta_d"], t["energy_dc_kwh"], t["cost_eur"])
@@ -297,6 +301,7 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         t = self.tracker
         return {
             "shadow": self.shadow.to_list(),
+            "days": self.days,
             "tracker": None if t is None else {
                 "eta_c": t.eta_c, "eta_d": t.eta_d, "energy_dc_kwh": t.energy_dc_kwh,
                 "cost_eur": t.cost_eur, "estimated": self._tracker_estimated},
@@ -666,6 +671,44 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
             return None, None
         return sum(c), sum(d)
 
+    def _grid_totals(self) -> tuple[float | None, float | None]:
+        """Grid meter registers (kWh) summed over tariffs; None unless every register reads."""
+        imp_ids = self.cfg.get(CONF_IMPORT_COUNTERS) or []
+        exp_ids = self.cfg.get(CONF_EXPORT_COUNTERS) or []
+        if not imp_ids:
+            return None, None
+        i = [self._num(e, "energy") for e in imp_ids]
+        x = [self._num(e, "energy") for e in exp_ids]
+        if any(v is None for v in i + x):
+            return None, None
+        return sum(i), sum(x)
+
+    # ---------------------------------------------------------------- realised savings
+    def _update_days(self, now: datetime, state: PlannerState) -> None:
+        """Day summaries: today (running) and yesterday; every logged day once after start-up."""
+        if self.spec is None:
+            return
+        wear = self.spec.wear_eur_per_kwh
+        today = local_midnight(now, self.tz)
+        offsets = [0, -1]
+        if not self._days_seeded and self.shadow.entries:
+            first = datetime.fromisoformat(self.shadow.entries[0].start)
+            offsets = list(range(0, -((today - local_midnight(first, self.tz)).days + 1), -1))
+            self._days_seeded = True
+        stored = {d["date"]: d for d in self.days}
+        fresh = []
+        for off in offsets:
+            start, end = local_midnight(now, self.tz, off), local_midnight(now, self.tz, off + 1)
+            old = stored.get(start.date().isoformat())
+            if off < 0 and old is not None and old.get("score_pct") is not None:
+                continue  # a finished day with its hindsight result does not change any more
+            nxt = next((e.soc_kwh for e in self.shadow.entries
+                        if datetime.fromisoformat(e.start) == end and e.soc_kwh is not None), None)
+            soc_end = state.soc_kwh if off == 0 else nxt
+            fresh.append(day_summary(self.shadow.entries, start, end, wear,
+                                     battery=None if off == 0 else self.spec, soc_end_kwh=soc_end))
+        self.days = merge_days(self.days, [d for d in fresh if d["quarters"] > 0])
+
     # ---------------------------------------------------------------- stored cost
     def _update_tracker(self, spec: BatterySpec, soc_kwh: float, p_imp: float, p_exp: float) -> None:
         chg, dis = self._counters()
@@ -783,7 +826,7 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         q = now.replace(minute=now.minute - now.minute % 15, second=0, microsecond=0)
         chg, dis = self._counters()
         if not self.shadow.entries or self.shadow.entries[-1].start != q.isoformat():
-            self.shadow.close_quarter(chg, dis)
+            self.shadow.close_quarter(chg, dis, *self._grid_totals())
             price = self._prices_at(q)
             cur, d = state.current, state.dispatch
             self.shadow.open_quarter(
@@ -794,6 +837,10 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
                 soc_kwh=state.soc_kwh,
                 window=None if d is None or d.window is None else d.window.kind)
         state.shadow_summary = self.shadow.summary()
+        try:
+            self._update_days(now, state)
+        except Exception as err:  # noqa: BLE001 - a reporting error must not stop planning
+            _LOGGER.warning("savings summary failed: %s", err)
         self._store.async_delay_save(self._store_data, 60)
 
     def _prices_at(self, q: datetime) -> float | None:

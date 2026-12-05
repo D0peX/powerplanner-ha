@@ -194,6 +194,58 @@ class HistorySensor(CoordinatorEntity[PowerplannerCoordinator], SensorEntity):
         return {"since": since.isoformat(), "quarters": sh.history(since), "segments": sh.segments(since)}
 
 
+class SavingsSensor(CoordinatorEntity[PowerplannerCoordinator], SensorEntity):
+    """Realised saving vs the same household without a battery, incl. wear (core/savings.py).
+
+    today: the running local day, resets at midnight. total: sum over all recorded days; HA's
+    long-term statistics turn it into savings per day/month/year. The state is not SOC-adjusted
+    (over many days the SOC changes cancel); the per-day attributes show the adjusted value and
+    the hindsight comparison.
+    """
+
+    _attr_has_entity_name = True
+    _attr_device_class = SensorDeviceClass.MONETARY
+    _attr_state_class = SensorStateClass.TOTAL
+    _attr_native_unit_of_measurement = "EUR"
+    _attr_suggested_display_precision = 2
+    _unrecorded_attributes = frozenset({"days"})
+
+    def __init__(self, coordinator: PowerplannerCoordinator, device: DeviceInfo, kind: str) -> None:
+        super().__init__(coordinator)
+        self.kind = kind
+        self._attr_translation_key = f"savings_{kind}"
+        self._attr_unique_id = f"{coordinator.config_entry.entry_id}_savings_{kind}"
+        self.entity_id = f"sensor.{DOMAIN}_savings_{kind}"
+        self._attr_device_info = device
+
+    def _today(self) -> dict[str, Any] | None:
+        c = self.coordinator
+        date = local_midnight(c.data.updated if c.data else dt_util.utcnow(), c.tz).date().isoformat()
+        return next((d for d in c.days if d["date"] == date), None)
+
+    @property
+    def last_reset(self):
+        if self.kind != "today":
+            return None
+        c = self.coordinator
+        return local_midnight(c.data.updated if c.data else dt_util.utcnow(), c.tz)
+
+    @property
+    def native_value(self) -> float | None:
+        if self.kind == "today":
+            d = self._today()
+            return None if d is None else round(d["saving_eur"], 3)
+        return round(sum(d["saving_eur"] for d in self.coordinator.days), 3)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        days = self.coordinator.days
+        if self.kind == "today":
+            return dict(self._today() or {})
+        return {"since": days[0]["date"] if days else None, "days_recorded": len(days),
+                "days": list(reversed(days[-31:]))}
+
+
 class PPSensor(CoordinatorEntity[PowerplannerCoordinator], SensorEntity):
     _attr_has_entity_name = True
     entity_description: PPSensorDescription
@@ -229,6 +281,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: PowerplannerConfigEntry,
     entities: list[SensorEntity] = [PPSensor(coordinator, d, device) for d in SENSORS]
     entities.append(PlanSensor(coordinator, device))
     entities.append(HistorySensor(coordinator, device))
+    entities.append(SavingsSensor(coordinator, device, "today"))
+    entities.append(SavingsSensor(coordinator, device, "total"))
     entities.append(SetpointSensor(coordinator, device))
     entities.append(ControlSensor(coordinator, device))
     async_add_entities(entities)

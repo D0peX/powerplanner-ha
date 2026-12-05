@@ -161,6 +161,12 @@ async def test_setup_plans_in_shadow_mode(hass: HomeAssistant, amsterdam) -> Non
     assert float(hass.states.get("sensor.powerplanner_stored_value").state) > 0
     pv = hass.states.get("sensor.powerplanner_pv_forecast_horizon")
     assert pv.attributes["tomorrow_kwh"] == pytest.approx(1.7)  # Wh converted
+    # Savings: no closed quarter yet, so nothing is claimed; long-term statistics are set up.
+    today = hass.states.get("sensor.powerplanner_savings_today")
+    total = hass.states.get("sensor.powerplanner_savings_total")
+    assert today is not None and today.state == "unknown"
+    assert float(total.state) == 0 and total.attributes["state_class"] == "total"
+    assert total.attributes["unit_of_measurement"] == "EUR" and total.attributes["days"] == []
 
 
 async def test_two_marsteks_are_one_virtual_battery(hass: HomeAssistant, amsterdam) -> None:

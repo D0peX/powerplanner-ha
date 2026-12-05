@@ -353,6 +353,44 @@ sections:
           Energy at the battery's AC side. Measured from the battery's own counters per quarter;
           the running quarter shows "…".
 
+  # ------------------------------------------------------------------ savings
+  - type: grid
+    column_span: 4
+    cards:
+      - type: heading
+        heading: Savings
+        badges:
+          - type: entity
+            entity: sensor.powerplanner_savings_today
+            show_state: true
+          - type: entity
+            entity: sensor.powerplanner_savings_total
+            show_state: true
+      - type: statistics-graph
+        grid_options: {columns: full}
+        title: Saving per day (EUR, incl. wear)
+        entities: [sensor.powerplanner_savings_total]
+        stat_types: [change]
+        period: day
+        days_to_show: 30
+        chart_type: bar
+        hide_legend: true
+      - type: markdown
+        grid_options: {columns: full}
+        content: |
+          | Day | Without battery | With battery | Wear | Saving | Charged | Discharged | Of best possible |
+          |---|---|---|---|---|---|---|---|
+          {%- for d in state_attr('sensor.powerplanner_savings_total', 'days') or [] %}
+          | {{ as_timestamp(d.date ~ 'T12:00:00') | timestamp_custom('%a %d %b') }}{% if d.missing %} ({{ d.missing }} q missing){% endif %} | € {{ '%.2f' | format(d.baseline_eur) }} | € {{ '%.2f' | format(d.actual_eur) }} | € {{ '%.2f' | format(d.wear_eur) }} | **€ {{ '%.2f' | format(d.saving_eur) }}** | {{ '%.1f' | format(d.charged_kwh) }} kWh{% if d.avg_charge_ct %} @ {{ d.avg_charge_ct }} ct{% endif %} | {{ '%.1f' | format(d.discharged_kwh) }} kWh{% if d.avg_discharge_ct %} @ {{ d.avg_discharge_ct }} ct{% endif %} | {{ (d.score_pct ~ ' %') if d.score_pct is not none else '-' }} |
+          {%- endfor %}
+
+          Saving = cost without battery - cost with battery - wear, from the meter registers and
+          the battery counters per quarter. "Of best possible": the day replayed with hindsight
+          (prices and load known) by the same planner, both valued with the energy left in the
+          battery at midnight; above 100 % means the battery did better than the configured
+          efficiency assumes. Missing quarters (meter or battery data unavailable) are left out,
+          not counted as zero.
+
   # ------------------------------------------------------------------ blocks
   - type: grid
     column_span: 3

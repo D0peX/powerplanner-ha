@@ -32,6 +32,8 @@ class ShadowEntry:
     window: Optional[str] = None          # "discharge" | "absorb" | None
     grid_kwh: Optional[float] = None      # measured net grid energy (+ import) over grid_s
     grid_s: float = 0.0
+    grid_import_kwh: Optional[float] = None  # meter import register delta over the quarter
+    grid_export_kwh: Optional[float] = None  # meter export register delta over the quarter
 
     @property
     def planned_kwh(self) -> float:
@@ -51,6 +53,7 @@ class ShadowLog:
         self.max_entries = max_entries
         self.entries: List[ShadowEntry] = [ShadowEntry(**e) for e in (entries or [])]
         self._counters: Optional[tuple] = None  # (charge_total, discharge_total) at last boundary
+        self._grid_counters: Optional[tuple] = None  # (import_total, export_total) at last boundary
         self._grid_prev: Optional[tuple] = None  # (time, W) of the last grid sample
 
     def open_quarter(self, start: datetime, mode: str, power_w: float, price_imp: float, *,
@@ -83,8 +86,21 @@ class ShadowLog:
         e.grid_kwh = (e.grid_kwh or 0.0) + w0 * dt / 3.6e6  # not rounded: thousands of small steps
         e.grid_s += dt
 
-    def close_quarter(self, charge_total: Optional[float], discharge_total: Optional[float]) -> None:
-        """Called at a boundary, before open_quarter: fill the previous quarter's actuals."""
+    def close_quarter(self, charge_total: Optional[float], discharge_total: Optional[float],
+                      import_total: Optional[float] = None, export_total: Optional[float] = None) -> None:
+        """Called at a boundary, before open_quarter: fill the previous quarter's actuals.
+
+        import_total/export_total: grid meter registers (kWh, summed over tariffs). A missing
+        value at either boundary leaves the quarter's grid registers unknown (never zero).
+        """
+        if import_total is None or export_total is None:
+            self._grid_counters = None
+        else:
+            if self._grid_counters is not None and self.entries and self.entries[-1].grid_import_kwh is None:
+                i0, x0 = self._grid_counters
+                self.entries[-1].grid_import_kwh = round(max(import_total - i0, 0.0), 5)
+                self.entries[-1].grid_export_kwh = round(max(export_total - x0, 0.0), 5)
+            self._grid_counters = (import_total, export_total)
         if charge_total is None or discharge_total is None:
             self._counters = None
             return

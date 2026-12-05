@@ -252,6 +252,12 @@
           "refused": "Geweigerd",
           "mismatch": "Terugmelding wijkt af"
         }
+      },
+      "savings_today": {
+        "name": "Besparing vandaag"
+      },
+      "savings_total": {
+        "name": "Besparing totaal"
       }
     },
     "select": {

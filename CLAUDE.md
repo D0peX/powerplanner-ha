@@ -731,6 +731,25 @@ publishes quarters and segments since yesterday 00:00 local. The view's charts r
 00:00 to the plan end (measured battery power vs plan at the time) with apexcharts zoom/pan, plus
 a "What happened today" table (planned vs measured kWh per block).
 
+v0.4.6 (5 Dec 2026): **realised savings** (`core/savings.py`).
+- Per quarter from the meter registers (import/export deltas, now logged in the shadow log next to
+  the battery counters; P1 samples only as fallback when >= 90 % of the quarter was sampled):
+  actual = p_imp x import - p_exp x export; baseline = same net load (import - export + discharged -
+  charged) without battery, netted per quarter; saving = baseline - actual - wear x discharged.
+- Per local day: baseline, actual, wear, saving, kWh and average prices, missing quarters, SOC-adjusted
+  saving (SOC change x the day's terminal value) and a hindsight replay of the complete day by the same
+  planner (min_margin 0) -> `score_pct`. Days are stored (400) beyond the 7-day shadow log.
+- `sensor.powerplanner_savings_today` (resets at midnight) and `sensor.powerplanner_savings_total`
+  (state_class total, EUR; HA statistics give per day/month/year), attribute `days` (last 31,
+  not recorded). Dashboard section "Savings": statistics-graph per day + day table.
+- Checked on the measured 3-4 Dec quarters: EUR 3.153 / 1.713, identical to `tools/backtest.py`
+  "recorded"; hindsight 105 % / 94 %.
+- Live incident 1-2 Dec: the Pi's ser2net did not start its port after a reboot (multi-line
+  `connector` in ser2net.yaml), DSMR unavailable for 40 h, control silently at 0 W while
+  `sensor.powerplanner_control` said "following plan" (13.7 kWh planned charging, 0 done). Fixed on
+  the Pi; the visibility gap in the plugin is still open (proposal: control reason + plan warning +
+  persistent notification after 10 min without meter).
+
 Known gaps (next steps):
 - Load profile is net load (PV of past days included), PV forecast is subtracted again:
   underestimates daytime load on sunny days. Planned discharge shows ~922 W instead of 1000 W

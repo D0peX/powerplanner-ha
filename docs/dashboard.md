@@ -158,3 +158,16 @@ The explanation of a block is that of its first quarter.
   grid. Shadow mode: computed and shown, never sent to the battery.
 - No `replan_threshold` yet: a new plan replaces the old one every quarter, even if it is only
   marginally different (known gap).
+
+
+## Savings
+
+`sensor.powerplanner_savings_today` and `sensor.powerplanner_savings_total` (EUR, incl. wear) come
+from the meter registers and battery counters per quarter (`core/savings.py`):
+saving = cost without battery - cost with battery - wear. The total has `state_class: total`, so
+HA's statistics show it per day, month or year (the view's "Savings" section uses a
+statistics-graph with `stat_types: [change]`, `period: day`). The `days` attribute of the total
+(last 31 days) feeds the day table: without/with battery, wear, saving, charged and discharged kWh
+with average prices, and "of best possible", the day replayed with hindsight by the same planner.
+Quarters without meter or battery data are listed as missing, never counted as zero. History
+before this version is only available for the days still in the 7-day quarter log.
