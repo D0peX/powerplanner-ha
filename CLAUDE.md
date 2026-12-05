@@ -758,6 +758,25 @@ v0.4.6 (5 Dec 2026): **realised savings** (`core/savings.py`).
   notification comes ~25 min after the meter drops. The safety rule stays: no charging or
   discharging without the meter.
 
+v0.5.0 (5 Dec 2026): **sizing mode** (no battery yet) and refactor.
+- `core/simulate.py`: the backtest simulation moved out of `tools/` (HACS ships only
+  custom_components); `tools/backtest.py` keeps CSV, log and report. Output byte-identical.
+- `core/sizing.py`: hourly history -> quarters (energy / 4, price gaps <= 3 h bridged), 1..N units of a
+  `BatteryType` (price, kWh, W, cycles, DoD, calendar years, eta, standby W), 2026 rules (netting) and
+  2027 rules (market recovered with 2026 components, re-priced), forecast load + follow, re-plan hourly,
+  SOC step 0.05 kWh per unit (equal run time per size). Per size: cash/yr, extra vs one unit less,
+  incl. wear, cycles/yr, life = min(calendar years, cycles / cycles per year), payback, lifetime net;
+  `recommended_units` = best lifetime net (> 0). Fewer than 14 covered days: error instead of a number.
+  Validated: 1 unit, Jan-Oct, 2027 rules EUR 173.31 vs backtest 173.96 (covered days vs span).
+- Sources: Tibber statistics (`tibber:energy_consumption/_totalcost/_production_<home>`, imported by the
+  Tibber integration, up to 5 years; price = cost / consumption, 0.3-1.7 ct below the price sensor on
+  the reference install) or meter counters + an all-in price sensor's hourly mean.
+- HA: config flow starts with a menu (setup | sizing); one planner entry plus one sizing entry
+  (`single_config_entry` removed, planner limited in the flow). `SizingCoordinator` runs in an executor at
+  start-up (no result or older than 7 days), weekly and via `button.powerplanner_sizing_run`;
+  `sensor.powerplanner_sizing` (state = recommended units under 2027 rules, attributes = tables,
+  coverage, status/progress). Docs: `docs/sizing.md` (sources, limits, dashboard card).
+
 Known gaps (next steps):
 - Load profile is net load (PV of past days included), PV forecast is subtracted again:
   underestimates daytime load on sunny days. Planned discharge shows ~922 W instead of 1000 W

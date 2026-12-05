@@ -87,13 +87,20 @@ async def _setup(hass: HomeAssistant, **overrides: Any) -> MockConfigEntry:
     return entry
 
 
+async def _start_setup(hass: HomeAssistant) -> dict:
+    """The first step is a menu: plan and control a battery, or size one."""
+    r = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    assert r["type"] is FlowResultType.MENU and r["menu_options"] == ["setup", "sizing"]
+    return await hass.config_entries.flow.async_configure(r["flow_id"], {"next_step_id": "setup"})
+
+
 async def test_flow_detects_presets_two_screens(hass: HomeAssistant, amsterdam) -> None:
     _register_tibber(hass)
     _marstek_states(hass, "m1")
     _marstek_states(hass, "m2")
     _other_states(hass)
-    r = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
-    assert r["step_id"] == "user"
+    r = await _start_setup(hass)
+    assert r["step_id"] == "setup"
     assert "Marstek m1, Marstek m2" in r["description_placeholders"]["found"]
     defaults = {k.schema: k.default() for k in r["data_schema"].schema if callable(getattr(k, "default", None))}
     assert defaults["price_source"] == "tibber_action" and defaults["battery_preset"] == ["m1", "m2"]
@@ -111,7 +118,7 @@ async def test_flow_detects_presets_two_screens(hass: HomeAssistant, amsterdam) 
 
 
 async def test_flow_manual_battery_and_no_tibber(hass: HomeAssistant) -> None:
-    r = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    r = await _start_setup(hass)
     r = await hass.config_entries.flow.async_configure(r["flow_id"], {
         "price_source": "sensor_attributes", "battery_preset": ["manual"], "meter_preset": "none",
         "solar_preset": "none", "tariff_mode": "nl_no_netting"})
@@ -131,7 +138,7 @@ async def test_flow_manual_battery_and_no_tibber(hass: HomeAssistant) -> None:
 
 async def test_flow_rejects_manual_plus_detected(hass: HomeAssistant) -> None:
     _marstek_states(hass, "m1")
-    r = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    r = await _start_setup(hass)
     r = await hass.config_entries.flow.async_configure(r["flow_id"], {
         "price_source": "sensor_attributes", "battery_preset": ["m1", "manual"], "meter_preset": "none",
         "solar_preset": "none", "tariff_mode": "nl_auto"})
@@ -491,3 +498,84 @@ async def test_efficiency_measured_from_counters_and_manual_override(hass: HomeA
     eff = hass.states.get("sensor.powerplanner_efficiency")
     assert float(eff.state) == 85.0 and eff.attributes["source"] == "setting (manual)"
     assert eff.attributes["measured_pct"] == pytest.approx(88.0, abs=0.1)  # still shown
+
+
+# ------------------------------------------------------------------ sizing mode (no battery yet)
+async def _tibber_statistics(hass: HomeAssistant, days: int = 20, home: str = "home1") -> None:
+    """Hourly Tibber statistics as the Tibber integration imports them: 0.6 kWh/h, 25 ct at
+    night and 60 ct 17-21 h local, no feed-in."""
+    from datetime import datetime, timedelta, timezone
+
+    from homeassistant.components.recorder.models import StatisticMeanType
+    from homeassistant.components.recorder.statistics import async_add_external_statistics
+    from pytest_homeassistant_custom_component.components.recorder.common import async_wait_recording_done
+
+    end = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0) - timedelta(hours=2)
+    start = end - timedelta(days=days)
+    for kind, unit, unit_class in (("consumption", "kWh", "energy"), ("totalcost", "EUR", None)):
+        stats, total, t = [], 0.0, start
+        while t < end:
+            price = 0.60 if 17 <= (t + timedelta(hours=1)).hour < 21 else 0.25
+            v = 0.6 if kind == "consumption" else 0.6 * price
+            total += v
+            stats.append({"start": t, "state": total, "sum": total})
+            t += timedelta(hours=1)
+        async_add_external_statistics(hass, {
+            "mean_type": StatisticMeanType.NONE, "has_sum": True, "name": None, "source": "tibber",
+            "statistic_id": f"tibber:energy_{kind}_{home}", "unit_class": unit_class,
+            "unit_of_measurement": unit}, stats)
+    await async_wait_recording_done(hass)
+
+
+async def test_sizing_flow_and_result_from_tibber_statistics(hass: HomeAssistant, amsterdam) -> None:
+    await _tibber_statistics(hass)
+    r = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    r = await hass.config_entries.flow.async_configure(r["flow_id"], {"next_step_id": "sizing"})
+    assert r["step_id"] == "sizing" and r["description_placeholders"]["homes"] == "1"
+    r = await hass.config_entries.flow.async_configure(r["flow_id"], {"sizing_source": "tibber_statistics"})
+    assert r["step_id"] == "sizing_battery"
+    r = await hass.config_entries.flow.async_configure(r["flow_id"], {"max_units": 2})
+    assert r["type"] is FlowResultType.CREATE_ENTRY
+    assert r["data"]["entry_mode"] == "sizing" and r["data"]["tibber_statistics_home"] == "home1"
+    await hass.async_block_till_done(wait_background_tasks=True)  # first run starts at set-up
+
+    st = hass.states.get("sensor.powerplanner_sizing")
+    assert st is not None and st.attributes["status"] == "idle", st.attributes.get("error")
+    a = st.attributes
+    assert a["coverage"]["days"] >= 19 and "Tibber" in a["source"]
+    for sc in ("2026", "2027"):
+        rows = a["scenarios"][sc]
+        assert [x["units"] for x in rows] == [1, 2]
+        assert rows[0]["cash_per_year_eur"] > 0  # 35 ct spread, 2.4 kWh evening load per day
+    assert st.state == str(a["recommended_units"]["2027"])
+    assert hass.states.get("sensor.powerplanner_mode") is None, "sizing entry has no planner entities"
+
+    # A second sizing entry is refused; the button recomputes.
+    r = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    r = await hass.config_entries.flow.async_configure(r["flow_id"], {"next_step_id": "sizing"})
+    assert r["type"] is FlowResultType.ABORT and r["reason"] == "already_configured"
+    first = a["computed_at"]
+    await hass.services.async_call("button", "press", {"entity_id": "button.powerplanner_sizing_run"}, blocking=True)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert hass.states.get("sensor.powerplanner_sizing").attributes["computed_at"] != first
+
+
+async def test_sizing_flow_requires_a_source(hass: HomeAssistant, amsterdam) -> None:
+    r = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    r = await hass.config_entries.flow.async_configure(r["flow_id"], {"next_step_id": "sizing"})
+    assert r["description_placeholders"]["homes"] == "0"
+    r = await hass.config_entries.flow.async_configure(r["flow_id"], {"sizing_source": "meter_statistics"})
+    assert r["errors"] == {"base": "meter_statistics_incomplete"}
+
+
+async def test_sizing_entry_next_to_a_planner_but_one_planner_only(hass: HomeAssistant, amsterdam) -> None:
+    _register_tibber(hass)
+    _marstek_states(hass, "m1")
+    _other_states(hass)
+    await _setup(hass)
+    r = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    r2 = await hass.config_entries.flow.async_configure(r["flow_id"], {"next_step_id": "setup"})
+    assert r2["type"] is FlowResultType.ABORT and r2["reason"] == "single_instance_allowed"
+    r = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    r = await hass.config_entries.flow.async_configure(r["flow_id"], {"next_step_id": "sizing"})
+    assert r["type"] is FlowResultType.FORM and r["step_id"] == "sizing"

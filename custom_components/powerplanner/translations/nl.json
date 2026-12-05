@@ -1,16 +1,26 @@
 {
   "config": {
     "abort": {
-      "single_instance_allowed": "Powerplanner is al ingesteld."
+      "single_instance_allowed": "Er is al een planner ingesteld; er kan er maar één de batterij aansturen. Batterijgrootte kan er wel naast worden toegevoegd.",
+      "already_configured": "Batterijgrootte is al ingesteld; wijzig het via de opties."
     },
     "error": {
       "tibber_missing": "De actie tibber.get_prices is niet beschikbaar. Stel de Tibber-integratie in of kies een andere prijsbron.",
       "battery_required": "Kies minstens één accu, of handmatig.",
       "manual_exclusive": "Kies gevonden accu's of handmatig, niet allebei.",
-      "soc_range": "Minimale SOC moet lager zijn dan maximale SOC."
+      "soc_range": "Minimale SOC moet lager zijn dan maximale SOC.",
+      "tibber_statistics_missing": "Geen Tibber-statistieken gevonden (tibber:energy_consumption_...). Stel de Tibber-integratie in of kies meterstatistieken.",
+      "meter_statistics_incomplete": "Meterstatistieken vragen minstens één afnameteller en een prijssensor."
     },
     "step": {
       "user": {
+        "title": "Powerplanner",
+        "menu_options": {
+          "setup": "Mijn batterij plannen en aansturen",
+          "sizing": "Nog geen batterij: hoeveel heb ik nodig?"
+        }
+      },
+      "setup": {
         "title": "Powerplanner",
         "description": "Powerplanner start in meekijkmodus: hij leest, plant en legt uit, en stuurt nooit een apparaat aan.\n\nGevonden in deze Home Assistant:\n{found}\n\nKies alleen handmatig waar de herkenning niet past.",
         "data": {
@@ -106,6 +116,48 @@
           "window_tol_ct": "Kwartieren die zo dicht bij de geplande prijs liggen, horen bij een venster. Daarin volgt de accu het verbruik van het huis (geen teruglevering) tot het geplande laadniveau is bereikt. Standaard 1 ct.",
           "energy_tax_2027_ct": "8,80 ct excl. btw = EUR 0,1065 incl. 21% btw (eerste schijf, tot 10.000 kWh per jaar; leveranciersbericht nov 2026)."
         }
+      },
+      "sizing": {
+        "title": "Batterijgrootte: historie",
+        "description": "Rekent 1..N batterij-units door op je eigen uurhistorie (maximaal de laatste 365 dagen), met de regels van 2026 en 2027. Gevonden Tibber-woningen met statistieken: {homes}. Tibber-statistieken bevatten je uurverbruik, kosten en teruglevering vanaf de start van je contract (ingelezen door de Tibber-integratie). Kies anders meterstatistieken: de tellers voor afname en teruglevering en een all-in prijssensor met langetermijnstatistieken.",
+        "data": {
+          "sizing_source": "Bron van de historie",
+          "tibber_statistics_home": "Tibber-woning",
+          "grid_import_counters": "Tellers netafname",
+          "grid_export_counters": "Tellers teruglevering",
+          "price_statistics_entity": "All-in prijssensor (afname)"
+        },
+        "data_description": {
+          "price_statistics_entity": "Alleen voor meterstatistieken. Het uurgemiddelde uit de langetermijnstatistieken wordt gebruikt; de sensor heeft dus state_class measurement nodig, en historie bestaat pas vanaf dat moment."
+        }
+      },
+      "sizing_battery": {
+        "title": "Batterijgrootte: één unit zoals verkocht",
+        "description": "Vul één unit in; de vergelijking vermenigvuldigt capaciteit, vermogen en standby-verlies met het aantal units. De slijtage per kWh volgt uit prijs / (cycli x bruikbare kWh x rendement).",
+        "data": {
+          "unit_price_eur": "Prijs per unit",
+          "unit_capacity_kwh": "Capaciteit per unit",
+          "unit_charge_w": "Max laadvermogen per unit",
+          "unit_discharge_w": "Max ontlaadvermogen per unit",
+          "unit_cycles": "Garantiecycli",
+          "unit_dod_pct": "Ontlaaddiepte (bruikbaar deel)",
+          "unit_calendar_years": "Kalenderlevensduur (jaren)",
+          "unit_eta_rt": "Rendement (heen en terug)",
+          "unit_standby_w": "Standby-verlies per unit",
+          "max_units": "Vergelijk tot zoveel units",
+          "purchase_fee_ct": "Inkoopvergoeding leverancier (excl. btw)",
+          "energy_tax_ct": "Energiebelasting 2026 (excl. btw)",
+          "energy_tax_2027_ct": "Energiebelasting vanaf 2027 (excl. btw)",
+          "vat_pct": "Btw",
+          "export_vat": "Btw verrekend over teruglevering (vanaf 2027)",
+          "export_fee_ct": "Terugleverkosten per kWh (excl. btw)"
+        },
+        "data_description": {
+          "unit_calendar_years": "Levensduur los van de cycli, bijvoorbeeld de garantiejaren. De terugverdientijd rekent met wat het eerst komt: deze jaren of de garantiecycli bij het gesimuleerde aantal cycli per jaar.",
+          "unit_eta_rt": "0,87 is gemeten op een Marstek Venus E 3.0 (AC naar AC). Gebruik anders de waarde uit het datablad; lager is voorzichtiger.",
+          "unit_standby_w": "Eigen verbruik in rust. 7 W is gemeten op een Marstek Venus E 3.0.",
+          "max_units": "Elk aantal wordt doorgerekend met de regels van 2026 en 2027; dat kost minuten per aantal."
+        }
       }
     }
   },
@@ -132,12 +184,26 @@
           "fallback_load_w": "Huisverbruik zonder historie",
           "safe_mode": "Veilige modus bij ontbrekende data",
           "window_tol_ct": "Prijstolerantie van een venster",
-          "energy_tax_2027_ct": "Energiebelasting vanaf 2027 (excl. btw)"
+          "energy_tax_2027_ct": "Energiebelasting vanaf 2027 (excl. btw)",
+          "unit_price_eur": "Prijs per unit",
+          "unit_capacity_kwh": "Capaciteit per unit",
+          "unit_charge_w": "Max laadvermogen per unit",
+          "unit_discharge_w": "Max ontlaadvermogen per unit",
+          "unit_cycles": "Garantiecycli",
+          "unit_dod_pct": "Ontlaaddiepte (bruikbaar deel)",
+          "unit_calendar_years": "Kalenderlevensduur (jaren)",
+          "unit_eta_rt": "Rendement (heen en terug)",
+          "unit_standby_w": "Standby-verlies per unit",
+          "max_units": "Vergelijk tot zoveel units"
         },
         "data_description": {
           "window_tol_ct": "Kwartieren die zo dicht bij de geplande prijs liggen, horen bij een venster. Daarin volgt de accu het verbruik van het huis (geen teruglevering) tot het geplande laadniveau is bereikt. Standaard 1 ct.",
           "energy_tax_ct": "2026: 9,161 ct excl. btw.",
-          "energy_tax_2027_ct": "8,80 ct excl. btw = EUR 0,1065 incl. 21% btw (eerste schijf, tot 10.000 kWh per jaar; leveranciersbericht nov 2026)."
+          "energy_tax_2027_ct": "8,80 ct excl. btw = EUR 0,1065 incl. 21% btw (eerste schijf, tot 10.000 kWh per jaar; leveranciersbericht nov 2026).",
+          "unit_calendar_years": "Levensduur los van de cycli, bijvoorbeeld de garantiejaren. De terugverdientijd rekent met wat het eerst komt: deze jaren of de garantiecycli bij het gesimuleerde aantal cycli per jaar.",
+          "unit_eta_rt": "0,87 is gemeten op een Marstek Venus E 3.0 (AC naar AC). Gebruik anders de waarde uit het datablad; lager is voorzichtiger.",
+          "unit_standby_w": "Eigen verbruik in rust. 7 W is gemeten op een Marstek Venus E 3.0.",
+          "max_units": "Elk aantal wordt doorgerekend met de regels van 2026 en 2027; dat kost minuten per aantal."
         }
       }
     }
@@ -181,6 +247,12 @@
       "options": {
         "IDLE": "Rust",
         "SELF_CONSUME": "Eigen verbruik"
+      }
+    },
+    "sizing_source": {
+      "options": {
+        "tibber_statistics": "Tibber-statistieken (verbruik en kosten per uur)",
+        "meter_statistics": "Metertellers + statistieken van een prijssensor"
       }
     }
   },
@@ -259,6 +331,9 @@
       },
       "savings_total": {
         "name": "Besparing totaal"
+      },
+      "sizing": {
+        "name": "Batterijgrootte"
       }
     },
     "select": {
@@ -297,6 +372,11 @@
       },
       "eta_rt": {
         "name": "Rendement heen en terug"
+      }
+    },
+    "button": {
+      "sizing_run": {
+        "name": "Batterijgrootte herberekenen"
       }
     }
   }

@@ -161,6 +161,15 @@ battery, including wear:
 - Caveats: 2026 market prices stand in for 2027. Hourly data hides what happens within a
   quarter.
 
+## No battery yet? Size one first
+
+Add Powerplanner with **"No battery yet: how many do I need?"**. It replays your own hourly history
+(Tibber statistics, or P1 counters plus a price sensor) through the same planner for 1..N units of
+the battery you enter (price, kWh, power, cycles, depth of discharge, calendar years), under the
+2026 and the 2027 rules, and shows per unit count the saving per year, **what each extra unit
+adds**, cycles, payback and the net result over the battery's life. No P1 reader or battery
+needed for Tibber customers. Details, sources and limits: [docs/sizing.md](docs/sizing.md).
+
 ## What you see in Home Assistant
 
 The device page separates what happens from what you can set.

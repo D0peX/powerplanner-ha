@@ -12,16 +12,31 @@ from homeassistant.core import Event, HomeAssistant
 from homeassistant.helpers.storage import Store
 
 from .connectors.presets import MARSTEK_SOC, marstek_battery, marstek_control
-from .const import (CONF_BATTERIES, CONF_OPERATING_MODE, CONF_PRICE_SOURCE, CONF_PRICES_ARE,
-                    CONF_TARIFF_MODE, DEFAULTS, DOMAIN, LIVE_KEYS, PRICE_SOURCE_TIBBER, STORAGE_VERSION)
+from .const import (CONF_BATTERIES, CONF_ENTRY_MODE, CONF_OPERATING_MODE, CONF_PRICE_SOURCE, CONF_PRICES_ARE,
+                    CONF_TARIFF_MODE, DEFAULTS, DOMAIN, ENTRY_SIZING, LIVE_KEYS, PRICE_SOURCE_TIBBER,
+                    STORAGE_VERSION)
 from .coordinator import PowerplannerCoordinator
+from .sizing_coordinator import SizingCoordinator
 
 PLATFORMS = [Platform.SENSOR, Platform.SELECT, Platform.NUMBER]
+SIZING_PLATFORMS = [Platform.SENSOR, Platform.BUTTON]
+
+
+def is_sizing(entry: ConfigEntry) -> bool:
+    return entry.data.get(CONF_ENTRY_MODE) == ENTRY_SIZING
 
 type PowerplannerConfigEntry = ConfigEntry[PowerplannerCoordinator]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: PowerplannerConfigEntry) -> bool:
+    if is_sizing(entry):
+        sizing = SizingCoordinator(hass, entry)
+        await sizing.async_load()
+        entry.runtime_data = sizing
+        await hass.config_entries.async_forward_entry_setups(entry, SIZING_PLATFORMS)
+        sizing.start_schedule()
+        entry.async_on_unload(entry.add_update_listener(_async_reload))
+        return True
     coordinator = PowerplannerCoordinator(hass, entry)
     await coordinator.async_load()
     await coordinator.async_config_entry_first_refresh()
@@ -38,7 +53,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: PowerplannerConfigEntry)
     return True
 
 
+async def _async_reload(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    await hass.config_entries.async_reload(entry.entry_id)
+
+
 async def async_unload_entry(hass: HomeAssistant, entry: PowerplannerConfigEntry) -> bool:
+    if is_sizing(entry):
+        return await hass.config_entries.async_unload_platforms(entry, SIZING_PLATFORMS)
     coordinator = entry.runtime_data
     if coordinator.cfg.get(CONF_OPERATING_MODE) == "active":
         await coordinator.async_stop_control()

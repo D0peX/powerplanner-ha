@@ -17,9 +17,10 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from . import PowerplannerConfigEntry
-from .const import DOMAIN, SIGNAL_SETPOINT
+from .const import CONF_ENTRY_MODE, DOMAIN, ENTRY_SIZING, SIGNAL_SETPOINT
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from .coordinator import PlannerState, PowerplannerCoordinator
+from .sizing_coordinator import SizingCoordinator
 from .core.forecast import local_midnight
 from .core.summary import quarter_rows, segments
 
@@ -269,15 +270,20 @@ class PPSensor(CoordinatorEntity[PowerplannerCoordinator], SensorEntity):
 
 
 def device_info(entry: ConfigEntry) -> DeviceInfo:
-    return DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Powerplanner",
+    name = ("Powerplanner battery sizing" if entry.data.get(CONF_ENTRY_MODE) == ENTRY_SIZING
+            else "Powerplanner")
+    return DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name=name,
                       manufacturer="powerplanner-ha", entry_type=DeviceEntryType.SERVICE,
-                      sw_version="0.4.0")
+                      sw_version="0.5.0")
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: PowerplannerConfigEntry,
                             async_add_entities: AddConfigEntryEntitiesCallback) -> None:
-    coordinator = entry.runtime_data
     device = device_info(entry)
+    if entry.data.get(CONF_ENTRY_MODE) == ENTRY_SIZING:
+        async_add_entities([SizingSensor(entry.runtime_data, device)])
+        return
+    coordinator = entry.runtime_data
     entities: list[SensorEntity] = [PPSensor(coordinator, d, device) for d in SENSORS]
     entities.append(PlanSensor(coordinator, device))
     entities.append(HistorySensor(coordinator, device))
@@ -347,3 +353,36 @@ class ControlSensor(CoordinatorEntity[PowerplannerCoordinator], SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return {k: v for k, v in self.coordinator.control.items() if k != "state"}
+
+
+class SizingSensor(CoordinatorEntity[SizingCoordinator], SensorEntity):
+    """Sizing mode: recommended number of units under the 2027 rules (0 = none pays off).
+
+    Attributes hold the full comparison per rule set (core/sizing.py), the history covered and
+    the assumptions, plus the run status and progress while a computation runs.
+    """
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "sizing"
+    _attr_icon = "mdi:battery-plus-variant"
+    _unrecorded_attributes = frozenset({"scenarios", "battery", "coverage"})
+
+    def __init__(self, coordinator: SizingCoordinator, device: DeviceInfo) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.config_entry.entry_id}_sizing"
+        self.entity_id = f"sensor.{DOMAIN}_sizing"
+        self._attr_device_info = device
+
+    @property
+    def native_value(self) -> int | None:
+        return (self.coordinator.data or {}).get("recommended_units", {}).get("2027")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        c, d = self.coordinator, self.coordinator.data or {}
+        return {"status": c.status, "progress": c.progress or None, "error": c.error or d.get("error"),
+                "computed_at": d.get("computed_at"), "source": d.get("source"),
+                "recommended_units": d.get("recommended_units"), "coverage": d.get("coverage"),
+                "hours_without_price": d.get("hours_without_price"),
+                "wear_ct_per_kwh": d.get("wear_ct_per_kwh"), "battery": d.get("battery"),
+                "scenarios": d.get("scenarios")}

@@ -135,3 +135,36 @@ FOREIGN_WRITER_PREFIXES = ("switch.omnibattery",)
 
 # Live data (meter, battery power, SOC) missing this long -> persistent notification.
 MISSING_NOTIFY_S = 600
+
+# ------------------------------------------------------------------ sizing mode (no battery yet)
+CONF_ENTRY_MODE = "entry_mode"           # absent = planner/control entry; "sizing" = sizing only
+ENTRY_SIZING = "sizing"
+CONF_SIZING_SOURCE = "sizing_source"     # tibber_statistics | meter_statistics
+SIZING_SOURCE_TIBBER = "tibber_statistics"
+SIZING_SOURCE_METER = "meter_statistics"
+CONF_TIBBER_STAT_HOME = "tibber_statistics_home"  # suffix of tibber:energy_consumption_<home>
+CONF_PRICE_STAT_ENTITY = "price_statistics_entity"  # all-in import price sensor with statistics
+CONF_UNIT_PRICE = "unit_price_eur"
+CONF_UNIT_KWH = "unit_capacity_kwh"
+CONF_UNIT_CHARGE_W = "unit_charge_w"
+CONF_UNIT_DISCHARGE_W = "unit_discharge_w"
+CONF_UNIT_CYCLES = "unit_cycles"
+CONF_UNIT_DOD = "unit_dod_pct"
+CONF_UNIT_YEARS = "unit_calendar_years"
+CONF_UNIT_ETA = "unit_eta_rt"
+CONF_UNIT_STANDBY_W = "unit_standby_w"
+CONF_MAX_UNITS = "max_units"
+SIZING_DEFAULTS = {
+    CONF_UNIT_PRICE: 1000.0,
+    CONF_UNIT_KWH: 5.12,
+    CONF_UNIT_CHARGE_W: 1500.0,
+    CONF_UNIT_DISCHARGE_W: 1000.0,
+    CONF_UNIT_CYCLES: 6000.0,
+    CONF_UNIT_DOD: 90.0,
+    CONF_UNIT_YEARS: 10.0,
+    CONF_UNIT_ETA: 0.87,
+    CONF_UNIT_STANDBY_W: 7.0,
+    CONF_MAX_UNITS: 3,
+}
+SIZING_HISTORY_DAYS = 365
+SIZING_RERUN_DAYS = 7

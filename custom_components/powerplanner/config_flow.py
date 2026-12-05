@@ -1,6 +1,7 @@
 """Config flow v2: detect known connectors first, ask manual questions only where needed.
 
-Step 1 (user) shows what was found (Tibber, Marstek units, DSMR meter, Forecast.Solar) and
+Step 1 (user) is a menu: plan and control a battery ("setup"), or size one before buying
+("sizing", no battery needed; core/sizing.py). "setup" shows what was found (Tibber, Marstek units, DSMR meter, Forecast.Solar) and
 the tariff regime. Manual steps appear only for signals set to "manual". The last step holds
 the economic knobs; every knob has a documented default.
 """
@@ -18,6 +19,9 @@ from homeassistant.helpers.selector import (BooleanSelector, EntitySelector, Ent
                                             SelectOptionDict, SelectSelector, SelectSelectorConfig,
                                             SelectSelectorMode, TextSelector)
 
+from homeassistant.components.recorder import get_instance
+from homeassistant.components.recorder.statistics import list_statistic_ids
+
 from .connectors.presets import dsmr_meter, forecast_solar, marstek_battery, marstek_units
 from .const import (
     CONF_BATTERIES, CONF_BATTERY_PRESET, CONF_CAPACITY_KWH, CONF_CHARGE_COUNTER,
@@ -32,7 +36,13 @@ from .const import (
     CONF_SOLAR_TODAY_REMAINING, CONF_SOLAR_TOMORROW, CONF_TARIFF_MODE,
     CONF_VAT_PCT, CONF_WARRANTY_CYCLES, CONF_WEAR_CT, DEFAULTS, DOMAIN, PRICE_SOURCE_ATTRIBUTES,
     PRICE_SOURCE_TIBBER, TARIFF_MODES,
+    CONF_ENTRY_MODE, CONF_MAX_UNITS, CONF_PRICE_STAT_ENTITY, CONF_SIZING_SOURCE, CONF_TIBBER_STAT_HOME,
+    CONF_UNIT_CHARGE_W, CONF_UNIT_CYCLES, CONF_UNIT_DISCHARGE_W, CONF_UNIT_DOD, CONF_UNIT_ETA,
+    CONF_UNIT_KWH, CONF_UNIT_PRICE, CONF_UNIT_STANDBY_W, CONF_UNIT_YEARS, ENTRY_SIZING,
+    SIZING_DEFAULTS, SIZING_SOURCE_METER, SIZING_SOURCE_TIBBER,
 )
+
+TIBBER_CONSUMPTION_PREFIX = "tibber:energy_consumption_"
 
 MANUAL, NONE = "manual", "none"
 
@@ -65,6 +75,30 @@ def _opt(key: str, current: dict[str, Any]) -> vol.Optional:
 
 def _req(key: str, current: dict[str, Any]) -> vol.Required:
     return vol.Required(key, default=current.get(key, DEFAULTS.get(key)))
+
+
+def sizing_battery_schema(c: dict[str, Any]) -> vol.Schema:
+    """One battery unit as sold, the number of units to compare and the 2027 tariff knobs."""
+    def req(key: str) -> vol.Required:
+        return vol.Required(key, default=c.get(key, SIZING_DEFAULTS.get(key, DEFAULTS.get(key))))
+    return vol.Schema({
+        req(CONF_UNIT_PRICE): _num(0, 50000, 1, "EUR"),
+        req(CONF_UNIT_KWH): _num(0.5, 100, 0.01, "kWh"),
+        req(CONF_UNIT_CHARGE_W): _num(100, 20000, 10, "W"),
+        req(CONF_UNIT_DISCHARGE_W): _num(100, 20000, 10, "W"),
+        req(CONF_UNIT_CYCLES): _num(100, 20000, 10),
+        req(CONF_UNIT_DOD): _num(50, 100, 1, "%"),
+        req(CONF_UNIT_YEARS): _num(1, 40, 0.5, "years"),
+        req(CONF_UNIT_ETA): _num(0.5, 1.0, 0.005),
+        req(CONF_UNIT_STANDBY_W): _num(0, 100, 0.5, "W"),
+        req(CONF_MAX_UNITS): _num(1, 6, 1),
+        req(CONF_PURCHASE_FEE_CT): _num(0, 20, 0.01, "ct/kWh"),
+        req(CONF_ENERGY_TAX_CT): _num(0, 30, 0.001, "ct/kWh"),
+        req(CONF_ENERGY_TAX_2027_CT): _num(0, 30, 0.001, "ct/kWh"),
+        req(CONF_VAT_PCT): _num(0, 30, 0.1, "%"),
+        req(CONF_EXPORT_VAT): BooleanSelector(),
+        req(CONF_EXPORT_FEE_CT): _num(0, 20, 0.01, "ct/kWh"),
+    })
 
 
 def economics_schema(c: dict[str, Any]) -> vol.Schema:
@@ -119,6 +153,60 @@ class PowerplannerConfigFlow(ConfigFlow, domain=DOMAIN):
         ])
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        return self.async_show_menu(step_id="user", menu_options=["setup", "sizing"])
+
+    # ------------------------------------------------------------------ sizing (no battery yet)
+    async def _tibber_homes(self) -> list[str]:
+        try:
+            stats = await get_instance(self.hass).async_add_executor_job(list_statistic_ids, self.hass)
+        except Exception:  # noqa: BLE001 - recorder not ready: offer the meter source only
+            return []
+        return sorted(s["statistic_id"][len(TIBBER_CONSUMPTION_PREFIX):] for s in stats
+                      if s["statistic_id"].startswith(TIBBER_CONSUMPTION_PREFIX))
+
+    async def async_step_sizing(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        await self.async_set_unique_id(ENTRY_SIZING)
+        self._abort_if_unique_id_configured()
+        homes = await self._tibber_homes()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            src = user_input[CONF_SIZING_SOURCE]
+            if src == SIZING_SOURCE_TIBBER and not homes:
+                errors["base"] = "tibber_statistics_missing"
+            elif src == SIZING_SOURCE_METER and not (user_input.get(CONF_IMPORT_COUNTERS)
+                                                     and user_input.get(CONF_PRICE_STAT_ENTITY)):
+                errors["base"] = "meter_statistics_incomplete"
+            else:
+                self._data = {CONF_ENTRY_MODE: ENTRY_SIZING, **user_input}
+                if src == SIZING_SOURCE_TIBBER and not user_input.get(CONF_TIBBER_STAT_HOME):
+                    self._data[CONF_TIBBER_STAT_HOME] = homes[0]
+                return await self.async_step_sizing_battery()
+        dsmr = dsmr_meter(self.hass.states.async_entity_ids()) or {}
+        sources = ([SIZING_SOURCE_TIBBER] if homes else []) + [SIZING_SOURCE_METER]
+        schema: dict[Any, Any] = {
+            vol.Required(CONF_SIZING_SOURCE, default=sources[0]): _select(sources, CONF_SIZING_SOURCE)}
+        if len(homes) > 1:
+            schema[vol.Optional(CONF_TIBBER_STAT_HOME, default=homes[0])] = _select(homes, None)
+        schema[vol.Optional(CONF_IMPORT_COUNTERS, description={"suggested_value": dsmr.get("import_counters")})] = \
+            _ent("sensor", "energy", multiple=True)
+        schema[vol.Optional(CONF_EXPORT_COUNTERS, description={"suggested_value": dsmr.get("export_counters")})] = \
+            _ent("sensor", "energy", multiple=True)
+        schema[vol.Optional(CONF_PRICE_STAT_ENTITY)] = _ent("sensor")
+        return self.async_show_form(step_id="sizing", data_schema=vol.Schema(schema), errors=errors,
+                                    description_placeholders={"homes": str(len(homes))})
+
+    async def async_step_sizing_battery(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if user_input is not None:
+            self._data.update(user_input)
+            return self.async_create_entry(title="Powerplanner battery sizing", data=self._data)
+        c = {**DEFAULTS, **SIZING_DEFAULTS, **self._data}
+        return self.async_show_form(step_id="sizing_battery", data_schema=sizing_battery_schema(c))
+
+    # ------------------------------------------------------------------ plan and control
+    async def async_step_setup(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        # One planner per HA (it drives the battery); a sizing entry may exist next to it.
+        if any(e.data.get(CONF_ENTRY_MODE) != ENTRY_SIZING for e in self._async_current_entries()):
+            return self.async_abort(reason="single_instance_allowed")
         if not self._found:
             self._detect()
         f = self._found
@@ -146,7 +234,7 @@ class PowerplannerConfigFlow(ConfigFlow, domain=DOMAIN):
             vol.Required(CONF_SOLAR_PRESET, default=solar_opts[0]): _select(solar_opts, CONF_SOLAR_PRESET),
             vol.Required(CONF_TARIFF_MODE, default=DEFAULTS[CONF_TARIFF_MODE]): _select(TARIFF_MODES, CONF_TARIFF_MODE),
         })
-        return self.async_show_form(step_id="user", data_schema=schema, errors=errors,
+        return self.async_show_form(step_id="setup", data_schema=schema, errors=errors,
                                     description_placeholders={"found": self._summary()})
 
     async def _apply_presets(self, ui: dict[str, Any]) -> ConfigFlowResult:
@@ -263,6 +351,11 @@ class PowerplannerOptionsFlow(OptionsFlow):
     """Edit economics and tariff. Entity wiring: remove and re-add (reconfigure later)."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if self.config_entry.data.get(CONF_ENTRY_MODE) == ENTRY_SIZING:
+            if user_input is not None:
+                return self.async_create_entry(data={**self.config_entry.options, **user_input})
+            c = {**DEFAULTS, **SIZING_DEFAULTS, **self.config_entry.data, **self.config_entry.options}
+            return self.async_show_form(step_id="init", data_schema=sizing_battery_schema(c))
         if user_input is not None:
             opts = {**self.config_entry.options, **user_input}  # keep operating mode / response
             for key in (CONF_PURCHASE_PRICE, CONF_WARRANTY_CYCLES):  # cleared field overrides data

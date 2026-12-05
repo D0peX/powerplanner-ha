@@ -1,16 +1,26 @@
 {
   "config": {
     "abort": {
-      "single_instance_allowed": "Powerplanner is already configured."
+      "single_instance_allowed": "A planner is already configured; only one can drive the battery. Battery sizing can be added next to it.",
+      "already_configured": "Battery sizing is already set up; change it under its options."
     },
     "error": {
       "tibber_missing": "The action tibber.get_prices is not available. Set up the Tibber integration or choose another price source.",
       "battery_required": "Choose at least one battery, or manual.",
       "manual_exclusive": "Choose either detected batteries or manual, not both.",
-      "soc_range": "Minimum SOC must be below maximum SOC."
+      "soc_range": "Minimum SOC must be below maximum SOC.",
+      "tibber_statistics_missing": "No Tibber statistics found (tibber:energy_consumption_...). Set up the Tibber integration or choose meter statistics.",
+      "meter_statistics_incomplete": "Meter statistics need at least one import counter and a price sensor."
     },
     "step": {
       "user": {
+        "title": "Powerplanner",
+        "menu_options": {
+          "setup": "Plan and control my battery",
+          "sizing": "No battery yet: how many do I need?"
+        }
+      },
+      "setup": {
         "title": "Powerplanner",
         "description": "Powerplanner starts in shadow mode: it reads, plans and explains, and never controls a device.\n\nFound in this Home Assistant:\n{found}\n\nChoose manual only where the detection does not fit.",
         "data": {
@@ -106,6 +116,48 @@
           "window_tol_ct": "Quarters this close in price to the planned ones join a window, in which the battery follows the household load (no export) until the planned SOC is reached. Default 1 ct.",
           "energy_tax_2027_ct": "8.80 ct excl. VAT = EUR 0.1065 incl. 21% VAT (first band, up to 10,000 kWh a year; supplier notice of Nov 2026)."
         }
+      },
+      "sizing": {
+        "title": "Battery sizing: history",
+        "description": "Simulates 1..N battery units on your own hourly history (up to the last 365 days) under the 2026 and 2027 rules. Tibber homes with statistics found: {homes}. Tibber statistics hold your hourly consumption, cost and feed-in from your contract start (imported by the Tibber integration). Otherwise choose meter statistics: the grid import/export counters and an all-in import price sensor with long-term statistics.",
+        "data": {
+          "sizing_source": "History source",
+          "tibber_statistics_home": "Tibber home",
+          "grid_import_counters": "Grid import counters",
+          "grid_export_counters": "Grid export counters",
+          "price_statistics_entity": "All-in import price sensor"
+        },
+        "data_description": {
+          "price_statistics_entity": "Only for meter statistics. Its hourly mean from the long-term statistics is used, so the sensor needs state_class measurement; history exists only since it had that."
+        }
+      },
+      "sizing_battery": {
+        "title": "Battery sizing: one unit as sold",
+        "description": "Enter one unit; the comparison multiplies capacity, power and standby loss by the unit count. Wear per kWh follows from price / (cycles x usable kWh x efficiency).",
+        "data": {
+          "unit_price_eur": "Price per unit",
+          "unit_capacity_kwh": "Capacity per unit",
+          "unit_charge_w": "Max charge power per unit",
+          "unit_discharge_w": "Max discharge power per unit",
+          "unit_cycles": "Warranty cycles",
+          "unit_dod_pct": "Depth of discharge (usable share)",
+          "unit_calendar_years": "Calendar life (years)",
+          "unit_eta_rt": "Round-trip efficiency",
+          "unit_standby_w": "Standby loss per unit",
+          "max_units": "Compare up to this many units",
+          "purchase_fee_ct": "Supplier fee on import (excl. VAT)",
+          "energy_tax_ct": "Energy tax 2026 (excl. VAT)",
+          "energy_tax_2027_ct": "Energy tax from 2027 (excl. VAT)",
+          "vat_pct": "VAT",
+          "export_vat": "VAT credited on export (from 2027)",
+          "export_fee_ct": "Feed-in cost per kWh (excl. VAT)"
+        },
+        "data_description": {
+          "unit_calendar_years": "Life regardless of cycles, e.g. the warranty years. The payback uses whichever comes first: these years or the warranty cycles at the simulated cycles per year.",
+          "unit_eta_rt": "0.87 was measured on a Marstek Venus E 3.0 (AC to AC). Use the datasheet value otherwise; lower is safer.",
+          "unit_standby_w": "Own consumption while idle. 7 W was measured on a Marstek Venus E 3.0.",
+          "max_units": "Each unit count is simulated under the 2026 and 2027 rules; this takes minutes per count."
+        }
       }
     }
   },
@@ -127,17 +179,31 @@
           "energy_tax_ct": "Energy tax 2026 (excl. VAT)",
           "vat_pct": "VAT",
           "export_vat": "VAT credited on export (from 2027)",
-          "export_fee_ct": "Feed-in cost per exported kWh (excl. VAT)",
+          "export_fee_ct": "Feed-in cost per kWh (excl. VAT)",
           "pv_p90_fraction": "Solar P90 as fraction of P50",
           "fallback_load_w": "Household load without history",
           "safe_mode": "Safe mode on missing data",
           "window_tol_ct": "Window price tolerance",
-          "energy_tax_2027_ct": "Energy tax from 2027 (excl. VAT)"
+          "energy_tax_2027_ct": "Energy tax from 2027 (excl. VAT)",
+          "unit_price_eur": "Price per unit",
+          "unit_capacity_kwh": "Capacity per unit",
+          "unit_charge_w": "Max charge power per unit",
+          "unit_discharge_w": "Max discharge power per unit",
+          "unit_cycles": "Warranty cycles",
+          "unit_dod_pct": "Depth of discharge (usable share)",
+          "unit_calendar_years": "Calendar life (years)",
+          "unit_eta_rt": "Round-trip efficiency",
+          "unit_standby_w": "Standby loss per unit",
+          "max_units": "Compare up to this many units"
         },
         "data_description": {
           "window_tol_ct": "Quarters this close in price to the planned ones join a window, in which the battery follows the household load (no export) until the planned SOC is reached. Default 1 ct.",
           "energy_tax_ct": "2026: 9.161 ct excl. VAT.",
-          "energy_tax_2027_ct": "8.80 ct excl. VAT = EUR 0.1065 incl. 21% VAT (first band, up to 10,000 kWh a year; supplier notice of Nov 2026)."
+          "energy_tax_2027_ct": "8.80 ct excl. VAT = EUR 0.1065 incl. 21% VAT (first band, up to 10,000 kWh a year; supplier notice of Nov 2026).",
+          "unit_calendar_years": "Life regardless of cycles, e.g. the warranty years. The payback uses whichever comes first: these years or the warranty cycles at the simulated cycles per year.",
+          "unit_eta_rt": "0.87 was measured on a Marstek Venus E 3.0 (AC to AC). Use the datasheet value otherwise; lower is safer.",
+          "unit_standby_w": "Own consumption while idle. 7 W was measured on a Marstek Venus E 3.0.",
+          "max_units": "Each unit count is simulated under the 2026 and 2027 rules; this takes minutes per count."
         }
       }
     }
@@ -181,6 +247,12 @@
       "options": {
         "IDLE": "Idle",
         "SELF_CONSUME": "Self-consume"
+      }
+    },
+    "sizing_source": {
+      "options": {
+        "tibber_statistics": "Tibber statistics (consumption and cost per hour)",
+        "meter_statistics": "Meter counters + price sensor statistics"
       }
     }
   },
@@ -259,6 +331,9 @@
       },
       "savings_total": {
         "name": "Savings total"
+      },
+      "sizing": {
+        "name": "Battery sizing"
       }
     },
     "select": {
@@ -297,6 +372,11 @@
       },
       "eta_rt": {
         "name": "Round-trip efficiency"
+      }
+    },
+    "button": {
+      "sizing_run": {
+        "name": "Recompute sizing"
       }
     }
   }
