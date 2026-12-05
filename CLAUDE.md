@@ -699,6 +699,10 @@ v0.4.2 (29 Nov 2026): **standby loss** (`core/standby.py`).
 - Battery-size backtest (29 Nov, 2027 rules, Jan-Oct, forecast load, follow, no drain): 1-4 units
   EUR 180 / 244 / 264 / 278; 2500 W per unit adds nothing. Each extra unit also drains ~7 W
   (~EUR 14/year), so the 2nd unit nets ~EUR 60/year (~17 years on EUR 1000, price unverified).
+- Rerun 5 Dec with drain 7 W per unit, eta 0.87, wear 3.88 ct, hourly replan (Jan-Oct, 303 days),
+  gain incl. wear / cash before wear: 2027 rules 1-3 units EUR 174/232/244 (cash 207/282/302),
+  2026 rules EUR 83/119/135 (cash 110/161/183). Marginal cash per 10 months (2027): unit 1 207,
+  unit 2 +75, unit 3 +20. Expensive days (3-4 Dec, measured load): unit 2 +EUR 2.25/day, unit 3 +2.00.
 
 v0.4.3 (29 Nov 2026): **measured round-trip efficiency** (`core/efficiency.py`), no user input.
 - Energy balance over a window: `charged x eta_c - discharged / eta_d = dSOC + drain`, solved for
