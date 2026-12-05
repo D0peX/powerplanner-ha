@@ -1,4 +1,6 @@
-# Powerplanner dashboard view. Needs apexcharts-card (HACS) for the three charts.
+# Powerplanner overview view. Needs apexcharts-card (HACS) for the three charts.
+# The full tables (plan with reasons, today, savings per day, diagnostics) are in
+# powerplanner-details-view.yaml: add it as a second view (it shows as a tab).
 # Charts show 12 h back and 24 h ahead: the past from sensor.powerplanner_history,
 # the future from sensor.powerplanner_plan.
 # Add to an existing dashboard: Edit dashboard > + (add view) > three dots > Edit in YAML,
@@ -65,11 +67,8 @@ sections:
         grid_options: {columns: full}
         text_only: true
         content: >-
-          Left of "now" what happened, right of it the plan. Green: discharge window,
-          yellow: PV absorb window, orange: grid charging. The battery acts only where the
-          price beats the value of a stored kWh (dashed) by more than wear
-          ({{ state_attr('sensor.powerplanner_efficiency', 'wear_ct_per_kwh') }} ct) plus the
-          minimum margin. Drag to zoom; the house icon resets.
+          Left of "now" what happened, right of it the plan. Green: discharge, yellow: store
+          solar, orange: grid charge. Point at (or tap) a quarter for what happens there and why.
       - type: custom:apexcharts-card
         grid_options: {columns: full}
         graph_span: 36h
@@ -89,10 +88,48 @@ sections:
               autoSelected: zoom
               tools: {download: false, selection: false, zoom: true, zoomin: true, zoomout: true, pan: true, reset: true}
           legend: {show: true, position: bottom}
-          tooltip: {shared: true, x: {format: "ddd HH:mm"}}
+          tooltip:
+            shared: true
+            # Hover or tap a quarter: what was planned or done there, and why.
+            custom: |
+              EVAL:function ({ seriesIndex, dataPointIndex, w }) {
+                const ha = document.querySelector('home-assistant');
+                const st = (ha && ha.hass) ? ha.hass.states : {};
+                const t = Math.floor(w.globals.seriesX[seriesIndex][dataPointIndex] / 900000) * 900000;
+                const rows = e => ((st[e] || {}).attributes || {}).quarters || [];
+                const plan = rows('sensor.powerplanner_plan').find(q => Date.parse(q.start) === t);
+                const past = plan ? null : rows('sensor.powerplanner_history').find(q => Date.parse(q.start) === t);
+                const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+                const ct = v => v == null ? '-' : v.toFixed(1) + ' ct';
+                const kw = v => (Math.abs(v) / 1000).toFixed(2) + ' kW';
+                const act = (w_, verb) => !w_ || Math.abs(w_) < 20 ? 'idle' : (w_ > 0 ? 'discharge ' : 'charge ') + kw(w_) + verb;
+                const why = {
+                  DISCHARGE_PEAK: 'price is above the value of a stored kWh', HOLD_FOR_LATER_PEAK: 'a stored kWh is worth more later',
+                  CHARGE_CHEAPEST_WINDOW: 'cheapest moment before dearer hours', IDLE_MARGIN_TOO_LOW: 'gain too small after losses and wear',
+                  ABSORB_PV_BEFORE_DEARER: 'store solar surplus for dearer hours', EXPORT_BETTER_THAN_STORE: 'exporting pays more than storing',
+                  FREE_CAPACITY_FOR_NEG_PRICE: 'make room for negative prices', AT_SOC_FLOOR: 'battery at its minimum',
+                  AT_SOC_CEILING: 'battery full', SELF_CONSUME_DEFAULT: 'cover own use', PARTIAL_HORIZON: "tomorrow's prices not known yet",
+                  DATA_STALE_SAFE_MODE: 'data missing: safe mode' };
+                const time = new Date(t).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+                let body = '';
+                const q = plan || past;
+                if (q) {
+                  body += '<div>Price ' + ct(q.price_ct) + ' · stored kWh worth ' + ct(q.value_ct) + '</div>';
+                  if (plan) {
+                    body += '<div><b>Plan: ' + act(plan.power_w, '') + '</b></div>';
+                    body += '<div style="max-width:320px;white-space:normal">' + esc(plan.explanation || why[plan.reason] || plan.reason || '') + '</div>';
+                  } else {
+                    const measured = past.battery_w == null ? 'running' : act(past.battery_w, ' measured');
+                    body += '<div><b>' + measured + '</b> (plan: ' + act(past.power_w, '') + ')</div>';
+                    if (past.reason) body += '<div style="max-width:320px;white-space:normal">' + esc(why[past.reason] || past.reason) + '</div>';
+                  }
+                }
+                return '<div style="padding:6px 8px;font-size:12px;line-height:1.4"><div style="font-weight:600">' + time + '</div>' + body + '</div>';
+              }
           xaxis:
             min: "EVAL:Date.now() - 12 * 3600000"
             max: "EVAL:Date.now() + 24 * 3600000"
+            tooltip: {enabled: false}  # the custom tooltip shows the time
           # One axis object, not the card's `yaxis:` list: the card copies that list per series
           # (hidden axes), and a minWidth then counts once per series.
           yaxis: {title: {text: ct/kWh}, decimalsInFloat: 0, labels: {minWidth: 48, maxWidth: 48}}
@@ -217,10 +254,8 @@ sections:
         grid_options: {columns: full}
         text_only: true
         content: >-
-          Columns: measured battery power left of "now", planned power right of it. Green up =
-          discharging into the house, orange down = charging. Dashed: what the plan said at the
-          time; grey: net load of the house. The charts share one time range; zoom works per chart
-          and the house icon returns to it.
+          Green up = discharging into the house, orange down = charging (measured left of "now",
+          planned right of it). Dashed: the plan at the time; grey: the house's net load.
       - type: custom:apexcharts-card
         grid_options: {columns: full}
         graph_span: 36h
@@ -240,10 +275,48 @@ sections:
               autoSelected: zoom
               tools: {download: false, selection: false, zoom: true, zoomin: true, zoomout: true, pan: true, reset: true}
           legend: {show: true, position: bottom}
-          tooltip: {shared: true, x: {format: "ddd HH:mm"}}
+          tooltip:
+            shared: true
+            # Hover or tap a quarter: what was planned or done there, and why.
+            custom: |
+              EVAL:function ({ seriesIndex, dataPointIndex, w }) {
+                const ha = document.querySelector('home-assistant');
+                const st = (ha && ha.hass) ? ha.hass.states : {};
+                const t = Math.floor(w.globals.seriesX[seriesIndex][dataPointIndex] / 900000) * 900000;
+                const rows = e => ((st[e] || {}).attributes || {}).quarters || [];
+                const plan = rows('sensor.powerplanner_plan').find(q => Date.parse(q.start) === t);
+                const past = plan ? null : rows('sensor.powerplanner_history').find(q => Date.parse(q.start) === t);
+                const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+                const ct = v => v == null ? '-' : v.toFixed(1) + ' ct';
+                const kw = v => (Math.abs(v) / 1000).toFixed(2) + ' kW';
+                const act = (w_, verb) => !w_ || Math.abs(w_) < 20 ? 'idle' : (w_ > 0 ? 'discharge ' : 'charge ') + kw(w_) + verb;
+                const why = {
+                  DISCHARGE_PEAK: 'price is above the value of a stored kWh', HOLD_FOR_LATER_PEAK: 'a stored kWh is worth more later',
+                  CHARGE_CHEAPEST_WINDOW: 'cheapest moment before dearer hours', IDLE_MARGIN_TOO_LOW: 'gain too small after losses and wear',
+                  ABSORB_PV_BEFORE_DEARER: 'store solar surplus for dearer hours', EXPORT_BETTER_THAN_STORE: 'exporting pays more than storing',
+                  FREE_CAPACITY_FOR_NEG_PRICE: 'make room for negative prices', AT_SOC_FLOOR: 'battery at its minimum',
+                  AT_SOC_CEILING: 'battery full', SELF_CONSUME_DEFAULT: 'cover own use', PARTIAL_HORIZON: "tomorrow's prices not known yet",
+                  DATA_STALE_SAFE_MODE: 'data missing: safe mode' };
+                const time = new Date(t).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+                let body = '';
+                const q = plan || past;
+                if (q) {
+                  body += '<div>Price ' + ct(q.price_ct) + ' · stored kWh worth ' + ct(q.value_ct) + '</div>';
+                  if (plan) {
+                    body += '<div><b>Plan: ' + act(plan.power_w, '') + '</b></div>';
+                    body += '<div style="max-width:320px;white-space:normal">' + esc(plan.explanation || why[plan.reason] || plan.reason || '') + '</div>';
+                  } else {
+                    const measured = past.battery_w == null ? 'running' : act(past.battery_w, ' measured');
+                    body += '<div><b>' + measured + '</b> (plan: ' + act(past.power_w, '') + ')</div>';
+                    if (past.reason) body += '<div style="max-width:320px;white-space:normal">' + esc(why[past.reason] || past.reason) + '</div>';
+                  }
+                }
+                return '<div style="padding:6px 8px;font-size:12px;line-height:1.4"><div style="font-weight:600">' + time + '</div>' + body + '</div>';
+              }
           xaxis:
             min: "EVAL:Date.now() - 12 * 3600000"
             max: "EVAL:Date.now() + 24 * 3600000"
+            tooltip: {enabled: false}  # the custom tooltip shows the time
           plotOptions:
             bar:
               columnWidth: "90%"
@@ -334,28 +407,32 @@ sections:
               return past.map(q => [Date.parse(q.start), pct(q.soc_kwh)])
                 .concat(P.map(q => [Date.parse(q.start) + 900000, pct(q.soc_end_kwh)]));
 
-  # ------------------------------------------------------------------ today so far
+  # ------------------------------------------------------------------ coming up
   - type: grid
-    column_span: 4
+    column_span: 2
     cards:
       - type: heading
-        heading: What happened today
+        heading: Coming up
       - type: markdown
         grid_options: {columns: full}
         content: |
-          | When | What | Price ct | Planned | Measured | Why |
-          |---|---|---|---|---|---|
-          {%- for g in state_attr('sensor.powerplanner_history', 'segments') or []
-                if as_timestamp(g.end) > as_timestamp(today_at()) %}
-          | {{ as_timestamp(g.start) | timestamp_custom('%H:%M') }}-{{ as_timestamp(g.end) | timestamp_custom('%H:%M') }} | {{ g.mode }} | {{ g.min_price_ct }}{% if g.max_price_ct != g.min_price_ct %}-{{ g.max_price_ct }}{% endif %} | {{ ('discharge %.2f kWh' | format(g.planned_kwh) if g.planned_kwh > 0 else 'charge %.2f kWh' | format(-g.planned_kwh)) if g.planned_kwh | abs >= 0.005 else '-' }} | {{ (('discharge %.2f kWh' | format(g.actual_kwh) if g.actual_kwh > 0 else 'charge %.2f kWh' | format(-g.actual_kwh)) if g.actual_kwh | abs >= 0.005 else '-') if g.actual_kwh is not none else '…' }} | {{ g.reason or '' }} |
+          {%- set label = {'CHARGE_GRID': 'Charge from grid', 'DISCHARGE': 'Discharge', 'ABSORB_PV': 'Store solar',
+                           'SELF_CONSUME': 'Cover own use'} %}
+          {%- set segs = state_attr('sensor.powerplanner_plan', 'segments') or [] %}
+          {%- set acts = segs | rejectattr('mode', 'eq', 'IDLE') | list %}
+          {%- for g in acts[:8] %}
+          - **{{ as_timestamp(g.start) | timestamp_custom('%a %H:%M') }}–{{ as_timestamp(g.end) | timestamp_custom('%H:%M') }}**
+            {{ label.get(g.mode, g.mode) }}{% if g.battery_kwh | abs >= 0.05 %} {{ '%.1f' | format(g.battery_kwh | abs) }} kWh{% endif %}
+            at {{ g.min_price_ct | round(0) | int }}{% if g.max_price_ct | round(0) != g.min_price_ct | round(0) %}–{{ g.max_price_ct | round(0) | int }}{% endif %} ct
           {%- endfor %}
-
-          Energy at the battery's AC side. Measured from the battery's own counters per quarter;
-          the running quarter shows "…".
+          {%- if not acts %}
+          Nothing planned until {{ as_timestamp(states('sensor.powerplanner_horizon_end')) | timestamp_custom('%a %H:%M') }}:
+          {{ segs[0].explanation if segs else 'no plan yet' }}.
+          {%- endif %}
 
   # ------------------------------------------------------------------ savings
   - type: grid
-    column_span: 4
+    column_span: 2
     cards:
       - type: heading
         heading: Savings
@@ -366,83 +443,15 @@ sections:
           - type: entity
             entity: sensor.powerplanner_savings_total
             show_state: true
+          - type: entity
+            entity: sensor.powerplanner_expected_savings
+            show_state: true
       - type: statistics-graph
         grid_options: {columns: full}
         title: Saving per day (EUR, incl. wear)
         entities: [sensor.powerplanner_savings_total]
         stat_types: [change]
         period: day
-        days_to_show: 30
+        days_to_show: 14
         chart_type: bar
         hide_legend: true
-      - type: markdown
-        grid_options: {columns: full}
-        content: |
-          | Day | Without battery | With battery | Wear | Saving | Charged | Discharged | Of best possible |
-          |---|---|---|---|---|---|---|---|
-          {%- for d in state_attr('sensor.powerplanner_savings_total', 'days') or [] %}
-          | {{ as_timestamp(d.date ~ 'T12:00:00') | timestamp_custom('%a %d %b') }}{% if d.missing %} ({{ d.missing }} q missing){% endif %} | € {{ '%.2f' | format(d.baseline_eur) }} | € {{ '%.2f' | format(d.actual_eur) }} | € {{ '%.2f' | format(d.wear_eur) }} | **€ {{ '%.2f' | format(d.saving_eur) }}** | {{ '%.1f' | format(d.charged_kwh) }} kWh{% if d.avg_charge_ct %} @ {{ d.avg_charge_ct }} ct{% endif %} | {{ '%.1f' | format(d.discharged_kwh) }} kWh{% if d.avg_discharge_ct %} @ {{ d.avg_discharge_ct }} ct{% endif %} | {{ (d.score_pct ~ ' %') if d.score_pct is not none else '-' }} |
-          {%- endfor %}
-
-          Saving = cost without battery - cost with battery - wear, from the meter registers and
-          the battery counters per quarter. "Of best possible": the day replayed with hindsight
-          (prices and load known) by the same planner, both valued with the energy left in the
-          battery at midnight; above 100 % means the battery did better than the configured
-          efficiency assumes. Missing quarters (meter or battery data unavailable) are left out,
-          not counted as zero.
-
-  # ------------------------------------------------------------------ blocks
-  - type: grid
-    column_span: 3
-    cards:
-      - type: heading
-        heading: Plan in blocks
-      - type: markdown
-        grid_options: {columns: full}
-        content: |
-          | When | What | Price ct | Battery | Why |
-          |---|---|---|---|---|
-          {%- for g in state_attr('sensor.powerplanner_plan', 'segments') or [] %}
-          | {{ as_timestamp(g.start) | timestamp_custom('%a %H:%M') }}-{{ as_timestamp(g.end) | timestamp_custom('%H:%M') }} | {{ g.mode }} | {{ g.min_price_ct }}{% if g.max_price_ct != g.min_price_ct %}-{{ g.max_price_ct }}{% endif %} | {{ ('discharge %.2f kWh' | format(g.battery_kwh) if g.battery_kwh > 0 else 'charge %.2f kWh' | format(-g.battery_kwh)) if g.battery_kwh | abs >= 0.005 else '-' }} | {{ g.explanation }} |
-          {%- endfor %}
-
-          Battery energy at the AC side. The reason shown is that of the first quarter of a block.
-
-  # ------------------------------------------------------------------ economics
-  - type: grid
-    column_span: 1
-    cards:
-      - type: heading
-        heading: Economics
-      - type: tile
-        entity: sensor.powerplanner_expected_savings
-        grid_options: {columns: full}
-      - type: tile
-        entity: sensor.powerplanner_margin_now
-        grid_options: {columns: full}
-      - type: tile
-        entity: sensor.powerplanner_stored_cost
-        grid_options: {columns: full}
-      - type: tile
-        entity: sensor.powerplanner_terminal_value
-        grid_options: {columns: full}
-      - type: tile
-        entity: sensor.powerplanner_efficiency
-        grid_options: {columns: full}
-      - type: tile
-        entity: sensor.powerplanner_pv_forecast_horizon
-        grid_options: {columns: full}
-      - type: tile
-        entity: sensor.powerplanner_horizon_end
-        grid_options: {columns: full}
-      - type: tile
-        entity: sensor.powerplanner_shadow_agreement
-        grid_options: {columns: full}
-      - type: markdown
-        grid_options: {columns: full}
-        text_only: true
-        content: >-
-          Stored cost is what the energy in the battery cost (sunk, explanation only).
-          Stored value is what it is worth from now on; decisions use that.
-          {% if state_attr('sensor.powerplanner_horizon_end', 'partial_horizon') %}
-          Tomorrow's prices are not published yet (they come at 15:00), so the horizon is partial.{% endif %}

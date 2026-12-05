@@ -784,6 +784,14 @@ v0.5.0 (5 Dec 2026): **sizing mode** (no battery yet) and refactor.
   `sensor.powerplanner_sizing` (state = recommended units under 2027 rules, attributes = tables,
   coverage, status/progress). Docs: `docs/sizing.md` (sources, limits, dashboard card).
 
+v0.5.1 (5 Dec 2026): dashboard split for overview (maintainer: "a dashboard is for overview").
+Overview view: state, three charts, "Coming up" (non-IDLE blocks, one line; if none, the first
+block's explanation, failure 7), savings. Details view (`docs/powerplanner-details-view.yaml`): plan
+in blocks with explanations, today, savings per day, diagnostics. Plan quarters carry `explanation`;
+the price and battery charts show it in a custom `EVAL:` tooltip that reads
+`document.querySelector('home-assistant').hass` (checked in headless Chrome; past quarters show
+measured vs planned and the reason code in words).
+
 Known gaps (next steps):
 - Load profile is net load (PV of past days included), PV forecast is subtracted again:
   underestimates daytime load on sunny days. Planned discharge shows ~922 W instead of 1000 W

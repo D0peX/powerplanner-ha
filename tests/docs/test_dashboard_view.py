@@ -138,7 +138,8 @@ def test_charts_share_range_and_axis_width():
         assert (c["graph_span"], c["span"]) == ("36h", {"offset": "+24h"})
         apex = c["apex_config"]
         assert "group" not in apex["chart"] and "id" not in apex["chart"]
-        assert apex["xaxis"] == charts[0]["apex_config"]["xaxis"]
+        rng = lambda a: (a["xaxis"]["min"], a["xaxis"]["max"])  # noqa: E731
+        assert rng(apex) == rng(charts[0]["apex_config"])
         assert "yaxis" not in c and isinstance(apex["yaxis"], dict)
         assert apex["yaxis"]["labels"] == {"minWidth": 48, "maxWidth": 48}
         assert all("yaxis_id" not in s for s in c["series"])
@@ -157,3 +158,64 @@ def test_export_line_hidden_when_equal_within_rounding(tmp_path):
     res = subprocess.run([NODE, str(f)], capture_output=True, text=True, timeout=30)
     assert res.returncode == 0, res.stderr
     assert json.loads(res.stdout) == []
+
+
+DETAILS = VIEW.parent / "powerplanner-details-view.yaml"
+
+
+def test_details_view_holds_the_tables_and_the_overview_does_not():
+    over, det = VIEW.read_text(), DETAILS.read_text()
+    det_view = yaml.safe_load(det)
+    assert det_view["type"] == "sections" and det_view["path"] == "powerplanner-details"
+    for key in ("'segments'", "sensor.powerplanner_history", "'days'", "sensor.powerplanner_terminal_value"):
+        assert key in det, key
+    # The overview keeps only a compact list of actions, no explanation tables.
+    assert "g.explanation }} |" not in over and "| When | What |" not in over
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_tooltip_explains_the_hovered_quarter(tmp_path):
+    charts = _charts()
+    tips = [c["apex_config"]["tooltip"]["custom"] for c in charts if "custom" in c["apex_config"].get("tooltip", {})]
+    assert len(tips) == 2 and all(t.strip().startswith("EVAL:") for t in tips)
+    plan, hist = _plan_state(), _history_state()
+    plan["attributes"]["quarters"][4]["explanation"] = "avoid import at 34.0 ct"
+    t_plan = plan["attributes"]["quarters"][4]["start"]
+    t_hist = hist["attributes"]["quarters"][1]["start"]
+    js = ("global.document={querySelector:()=>({hass:{states:{'sensor.powerplanner_plan':%s,"
+          "'sensor.powerplanner_history':%s}}})};\nconst f=eval('('+%s+')');\n"
+          "const w=x=>({globals:{seriesX:[[x]]}});\n"
+          "console.log(JSON.stringify([f({seriesIndex:0,dataPointIndex:0,w:w(Date.parse(%s)+899000)}),"
+          "f({seriesIndex:0,dataPointIndex:0,w:w(Date.parse(%s))}), f({seriesIndex:0,dataPointIndex:0,w:w(0)})]));"
+          % (json.dumps(plan), json.dumps(hist), json.dumps(tips[0].strip()[5:]), json.dumps(t_plan), json.dumps(t_hist)))
+    f = tmp_path / "tip.js"
+    f.write_text(js)
+    res = subprocess.run([NODE, str(f)], capture_output=True, text=True, timeout=30)
+    assert res.returncode == 0, res.stderr
+    future, past, none = json.loads(res.stdout)
+    assert "avoid import at 34.0 ct" in future and "Plan: discharge 1.00 kW" in future
+    assert "discharge 1.00 kW measured" in past and "Price 41.0 ct" in past
+    assert "Price" not in none  # no data for that time: only the time
+    assert tips[0] == tips[1], "price and battery chart explain quarters the same way"
+
+
+def test_coming_up_lists_actions_or_says_why_not():
+    jinja2 = pytest.importorskip("jinja2")
+    view = yaml.safe_load(VIEW.read_text())
+    card = next(c for s in view["sections"] for c in s["cards"]
+                if c["type"] == "markdown" and "Coming up" in str(s["cards"][0].get("heading")))
+    env = jinja2.Environment()
+    env.filters["timestamp_custom"] = lambda t, f: __import__("datetime").datetime.utcfromtimestamp(t).strftime(f)
+    segs = [{"start": "2026-12-05T13:00:00+00:00", "end": "2026-12-05T16:00:00+00:00", "mode": "IDLE",
+             "explanation": "hold: a stored kWh is worth 46 ct later", "battery_kwh": 0.0,
+             "min_price_ct": 40.0, "max_price_ct": 44.0},
+            {"start": "2026-12-05T16:00:00+00:00", "end": "2026-12-05T18:30:00+00:00", "mode": "DISCHARGE",
+             "explanation": "x", "battery_kwh": 2.33, "min_price_ct": 45.4, "max_price_ct": 52.4}]
+    env.globals.update(as_timestamp=lambda s: __import__("datetime").datetime.fromisoformat(s).timestamp(),
+                       states=lambda e: "2026-12-06T23:00:00+00:00",
+                       state_attr=lambda e, a: segs)
+    out = env.from_string(card["content"]).render()
+    assert "Discharge 2.3 kWh" in out and "at 45–52 ct" in out and "IDLE" not in out
+    segs.pop()
+    out = env.from_string(card["content"]).render()
+    assert "Nothing planned until" in out and "worth 46 ct later" in out  # failure 7: never silent

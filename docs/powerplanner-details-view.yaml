@@ -1,0 +1,105 @@
+# Powerplanner details view: the plan with its reasons, what happened today, savings per day and
+# the diagnostic numbers. Add it next to powerplanner-view.yaml (Edit dashboard > + > three dots >
+# Edit in YAML, paste this file); it shows as its own tab. Only sensor.powerplanner_* entities.
+title: Powerplanner details
+path: powerplanner-details
+icon: mdi:table-eye
+type: sections
+max_columns: 4
+sections:
+  # ------------------------------------------------------------------ blocks
+  - type: grid
+    column_span: 4
+    cards:
+      - type: heading
+        heading: Plan in blocks
+      - type: markdown
+        grid_options: {columns: full}
+        content: |
+          | When | What | Price ct | Battery | Why |
+          |---|---|---|---|---|
+          {%- for g in state_attr('sensor.powerplanner_plan', 'segments') or [] %}
+          | {{ as_timestamp(g.start) | timestamp_custom('%a %H:%M') }}-{{ as_timestamp(g.end) | timestamp_custom('%H:%M') }} | {{ g.mode }} | {{ g.min_price_ct }}{% if g.max_price_ct != g.min_price_ct %}-{{ g.max_price_ct }}{% endif %} | {{ ('discharge %.2f kWh' | format(g.battery_kwh) if g.battery_kwh > 0 else 'charge %.2f kWh' | format(-g.battery_kwh)) if g.battery_kwh | abs >= 0.005 else '-' }} | {{ g.explanation }} |
+          {%- endfor %}
+
+          Battery energy at the AC side. The reason shown is that of the first quarter of a block.
+
+  # ------------------------------------------------------------------ today so far
+  - type: grid
+    column_span: 4
+    cards:
+      - type: heading
+        heading: What happened today
+      - type: markdown
+        grid_options: {columns: full}
+        content: |
+          | When | What | Price ct | Planned | Measured | Why |
+          |---|---|---|---|---|---|
+          {%- for g in state_attr('sensor.powerplanner_history', 'segments') or []
+                if as_timestamp(g.end) > as_timestamp(today_at()) %}
+          | {{ as_timestamp(g.start) | timestamp_custom('%H:%M') }}-{{ as_timestamp(g.end) | timestamp_custom('%H:%M') }} | {{ g.mode }} | {{ g.min_price_ct }}{% if g.max_price_ct != g.min_price_ct %}-{{ g.max_price_ct }}{% endif %} | {{ ('discharge %.2f kWh' | format(g.planned_kwh) if g.planned_kwh > 0 else 'charge %.2f kWh' | format(-g.planned_kwh)) if g.planned_kwh | abs >= 0.005 else '-' }} | {{ (('discharge %.2f kWh' | format(g.actual_kwh) if g.actual_kwh > 0 else 'charge %.2f kWh' | format(-g.actual_kwh)) if g.actual_kwh | abs >= 0.005 else '-') if g.actual_kwh is not none else '…' }} | {{ g.reason or '' }} |
+          {%- endfor %}
+
+          Energy at the battery's AC side. Measured from the battery's own counters per quarter;
+          the running quarter shows "…".
+
+  # ------------------------------------------------------------------ savings per day
+  - type: grid
+    column_span: 4
+    cards:
+      - type: heading
+        heading: Savings per day
+      - type: markdown
+        grid_options: {columns: full}
+        content: |
+          | Day | Without battery | With battery | Wear | Saving | Charged | Discharged | Of best possible |
+          |---|---|---|---|---|---|---|---|
+          {%- for d in state_attr('sensor.powerplanner_savings_total', 'days') or [] %}
+          | {{ as_timestamp(d.date ~ 'T12:00:00') | timestamp_custom('%a %d %b') }}{% if d.missing %} ({{ d.missing }} q missing){% endif %} | € {{ '%.2f' | format(d.baseline_eur) }} | € {{ '%.2f' | format(d.actual_eur) }} | € {{ '%.2f' | format(d.wear_eur) }} | **€ {{ '%.2f' | format(d.saving_eur) }}** | {{ '%.1f' | format(d.charged_kwh) }} kWh{% if d.avg_charge_ct %} @ {{ d.avg_charge_ct }} ct{% endif %} | {{ '%.1f' | format(d.discharged_kwh) }} kWh{% if d.avg_discharge_ct %} @ {{ d.avg_discharge_ct }} ct{% endif %} | {{ (d.score_pct ~ ' %') if d.score_pct is not none else '-' }} |
+          {%- endfor %}
+
+          Saving = cost without battery - cost with battery - wear, from the meter registers and
+          the battery counters per quarter. "Of best possible": the day replayed with hindsight
+          (prices and load known) by the same planner, both valued with the energy left in the
+          battery at midnight; above 100 % means the battery did better than the configured
+          efficiency assumes. Missing quarters (meter or battery data unavailable) are left out,
+          not counted as zero.
+
+  # ------------------------------------------------------------------ economics
+  - type: grid
+    column_span: 4
+    cards:
+      - type: heading
+        heading: Economics
+      - type: tile
+        entity: sensor.powerplanner_expected_savings
+        grid_options: {columns: 6}
+      - type: tile
+        entity: sensor.powerplanner_margin_now
+        grid_options: {columns: 6}
+      - type: tile
+        entity: sensor.powerplanner_stored_cost
+        grid_options: {columns: 6}
+      - type: tile
+        entity: sensor.powerplanner_terminal_value
+        grid_options: {columns: 6}
+      - type: tile
+        entity: sensor.powerplanner_efficiency
+        grid_options: {columns: 6}
+      - type: tile
+        entity: sensor.powerplanner_pv_forecast_horizon
+        grid_options: {columns: 6}
+      - type: tile
+        entity: sensor.powerplanner_horizon_end
+        grid_options: {columns: 6}
+      - type: tile
+        entity: sensor.powerplanner_shadow_agreement
+        grid_options: {columns: 6}
+      - type: markdown
+        grid_options: {columns: 6}
+        text_only: true
+        content: >-
+          Stored cost is what the energy in the battery cost (sunk, explanation only).
+          Stored value is what it is worth from now on; decisions use that.
+          {% if state_attr('sensor.powerplanner_horizon_end', 'partial_horizon') %}
+          Tomorrow's prices are not published yet (they come at 15:00), so the horizon is partial.{% endif %}

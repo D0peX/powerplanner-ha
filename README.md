@@ -203,11 +203,12 @@ used for decisions), terminal value, efficiency (measured or setting, with
 shadow agreement, `sensor.powerplanner_plan` with every quarter, the blocks and the windows in its
 attributes, and `sensor.powerplanner_history` with what happened per quarter since yesterday.
 
-A complete dashboard view is in [docs/powerplanner-view.yaml](docs/powerplanner-view.yaml):
-current state and controls, three aligned charts from 12 h back to 24 h ahead (prices with the
-charge/discharge windows, battery power with net load, SOC), what happened today, savings per
-day, the plan in blocks and the economics. Paste it into any dashboard (see
-[docs/dashboard.md](docs/dashboard.md)); it needs apexcharts-card from HACS.
+Two dashboard views ([docs/dashboard.md](docs/dashboard.md), apexcharts-card from HACS): an
+**overview** ([powerplanner-view.yaml](docs/powerplanner-view.yaml)) with the state, three aligned
+charts from 12 h back to 24 h ahead, the coming charge/discharge blocks and the savings, where
+pointing at a quarter explains it; and a **details** tab
+([powerplanner-details-view.yaml](docs/powerplanner-details-view.yaml)) with the full plan and its
+reasons, what happened today, savings per day and the diagnostic numbers.
 
 ## Controller response
 

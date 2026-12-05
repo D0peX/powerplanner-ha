@@ -1,14 +1,28 @@
 # Dashboard: see what the planner decided and why
 
-**Complete view:** [powerplanner-view.yaml](powerplanner-view.yaml) is a full dashboard view
-(sections layout): current state and controls, a price chart that marks where the battery
-charges and discharges, a battery power chart (with net load), a SOC chart, "What happened today"
-(planned vs measured per block), "Savings" (per day, from the meter), the plan in blocks and the
-economics.
-Needs [apexcharts-card](https://github.com/RomRider/apexcharts-card) from HACS.
-Existing dashboard: *Edit dashboard* > *+* (add view) > three dots > *Edit in YAML*, paste the
-file. New dashboard: create it, open the *Raw configuration editor* and put the file under
-`views:` as a list item. The single cards below are the minimal version.
+**Two views** (sections layout, need [apexcharts-card](https://github.com/RomRider/apexcharts-card)
+from HACS for the charts):
+
+- [powerplanner-view.yaml](powerplanner-view.yaml), the **overview**: current state and controls,
+  three aligned charts (prices with the charge/discharge windows, battery power with net load,
+  SOC), "Coming up" (only the charge and discharge blocks, one line each; when nothing is
+  planned it says why) and the savings (today, total, plan, a bar per day).
+  **Point at or tap a quarter** in the price or battery chart: the tooltip says what was planned
+  or measured there and why (the planner's sentence for that quarter, or for the past the
+  reason code in words).
+- [powerplanner-details-view.yaml](powerplanner-details-view.yaml), the **details**: the plan in
+  blocks with every explanation, what happened today (planned vs measured), savings per day with
+  "of best possible", and the diagnostic numbers.
+
+Add each as a view: *Edit dashboard* > *+* (add view) > three dots > *Edit in YAML*, paste the
+file; they show as two tabs. New dashboard: open the *Raw configuration editor* and put both
+under `views:` as list items. The single cards below are the minimal version.
+
+The tooltip is an `EVAL:` function in `apex_config.tooltip.custom`. It reads the plan and history
+from `document.querySelector('home-assistant').hass`, the Home Assistant frontend's own object,
+and matches the hovered time to its quarter. Checked in headless Chrome with the installed
+apexcharts-card (5 Dec 2026); if a future frontend renames that element, the tooltip shows only
+the time.
 
 `sensor.powerplanner_plan` carries the whole plan in two attributes (not recorded):
 
@@ -31,7 +45,7 @@ file. New dashboard: create it, open the *Raw configuration editor* and put the 
   battery).
 - `segments`: runs with the same mode and reason, with `planned_kwh` and `actual_kwh`.
 
-The view's charts join both: 12 h back to 24 h ahead, past left of "now", plan right of it.
+The overview's charts join both: 12 h back to 24 h ahead, past left of "now", plan right of it.
 In the battery chart one column series shows measured power in the past and planned power in
 the future: green up = discharge, orange down = charge (`plotOptions.bar.colors.ranges`); the
 dashed line is what the plan said at the time. SOC has its own chart (one y-axis per chart).

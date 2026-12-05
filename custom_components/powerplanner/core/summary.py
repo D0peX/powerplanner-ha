@@ -59,6 +59,7 @@ def quarter_rows(plan: Plan, intervals: Sequence[Interval]) -> List[dict]:
             "value_ct": _ct(q.stored_value_eur_per_kwh),
             "reason": q.reason,
             "margin_ct": None if q.margin_eur_per_kwh is None else _ct(q.margin_eur_per_kwh),
+            "explanation": q.explanation,  # shown in the chart tooltip of that quarter
         })
     return rows
 
