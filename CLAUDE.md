@@ -771,6 +771,10 @@ v0.5.0 (5 Dec 2026): **sizing mode** (no battery yet) and refactor.
 - Sources: Tibber statistics (`tibber:energy_consumption/_totalcost/_production_<home>`, imported by the
   Tibber integration, up to 5 years; price = cost / consumption, 0.3-1.7 ct below the price sensor on
   the reference install) or meter counters + an all-in price sensor's hourly mean.
+- Found on the real Tibber history (Dec 2025-Nov 2026): 1001 hours had feed-in but no consumption, so
+  cost / consumption gave no price; 259 were skipped, with them most of the feed-in (1221 of 1753 kWh
+  sat in priceless hours). Fix: profit / production in those hours (= price sensor - 2.48 ct sales fee
+  in 2026, equal in Dec 2025, checked on 1903 hours).
 - HA: config flow starts with a menu (setup | sizing); one planner entry plus one sizing entry
   (`single_config_entry` removed, planner limited in the flow). `SizingCoordinator` runs in an executor at
   start-up (no result or older than 7 days), weekly and via `button.powerplanner_sizing_run`;

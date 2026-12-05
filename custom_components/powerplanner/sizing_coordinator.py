@@ -108,12 +108,14 @@ class SizingCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         c = self.cfg
         if c[CONF_SIZING_SOURCE] == SIZING_SOURCE_TIBBER:
             home = c[CONF_TIBBER_STAT_HOME]
-            ids = {k: f"tibber:energy_{k}_{home}" for k in ("consumption", "totalcost", "production")}
+            ids = {k: f"tibber:energy_{k}_{home}" for k in ("consumption", "totalcost", "production", "profit")}
             stats = await self._statistics(list(ids.values()), "change")
             cons = self._series(stats, [ids["consumption"]], "change")
             cost = self._series(stats, [ids["totalcost"]], "change")
             prod = self._series(stats, [ids["production"]], "change")
-            return cons, prod, tibber_hourly(cons, cost), "Tibber statistics (cost / consumption per hour)"
+            profit = self._series(stats, [ids["profit"]], "change")
+            return (cons, prod, tibber_hourly(cons, cost, prod, profit),
+                    "Tibber statistics (cost / consumption per hour; profit / production in feed-in hours)")
         imp_ids, exp_ids = list(c.get(CONF_IMPORT_COUNTERS) or []), list(c.get(CONF_EXPORT_COUNTERS) or [])
         counters = await self._statistics(imp_ids + exp_ids, "change")
         prices = await self._statistics([c[CONF_PRICE_STAT_ENTITY]], "mean")

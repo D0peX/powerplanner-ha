@@ -30,9 +30,13 @@ def test_hourly_rows_split_hours_and_bridge_short_price_gaps():
     assert rows[-1].p_imp == 0.50 and rows[1].ts - rows[0].ts == timedelta(minutes=15)
 
 
-def test_tibber_price_is_cost_over_consumption_and_skips_tiny_hours():
+def test_tibber_price_is_cost_over_consumption_and_profit_in_feed_in_hours():
     p = tibber_hourly({T0: 2.0, T0 + H: 0.01}, {T0: 0.80, T0 + H: 0.01})
-    assert p == {T0: pytest.approx(0.40)}
+    assert p == {T0: pytest.approx(0.40)}  # no consumption, no feed-in data: no price
+    # Sunny hour: no consumption, 1.5 kWh feed-in credited EUR 0.30 -> 0.20 per kWh.
+    p = tibber_hourly({T0: 2.0, T0 + H: 0.0}, {T0: 0.80, T0 + H: 0.0},
+                      {T0: 0.0, T0 + H: 1.5}, {T0: 0.0, T0 + H: 0.30})
+    assert p == {T0: pytest.approx(0.40), T0 + H: pytest.approx(0.20)}
 
 
 def test_2027_rules_recover_market_and_reprice():

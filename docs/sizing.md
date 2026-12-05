@@ -10,7 +10,7 @@ history through the same planner and load follower that drive a real battery
 
 | Source | What it needs | How far back |
 |---|---|---|
-| **Tibber statistics** | The Tibber integration. It imports hourly consumption, cost and feed-in (`tibber:energy_consumption_<home>`, `_totalcost_`, `_production_`) into the long-term statistics, up to 5 years back on first set-up. Price per hour = cost / consumption. | From your Tibber contract start (or 5 years). |
+| **Tibber statistics** | The Tibber integration. It imports hourly consumption, cost, feed-in and feed-in credit (`tibber:energy_consumption_<home>`, `_totalcost_`, `_production_`, `_profit_`) into the long-term statistics, up to 5 years back on first set-up. Price per hour = cost / consumption; in sunny hours without consumption = profit / production, which on the reference install was the import price minus the sales fee (2.48 ct incl. VAT in 2026), so those hours are priced slightly low. | From your Tibber contract start (or 5 years). |
 | **Meter statistics** | Grid import and export counters (P1/DSMR `total_increasing` sensors) plus an **all-in** import price sensor that has long-term statistics (`state_class: measurement`; its hourly mean is used). | As long as both have existed in HA. Raw states are purged after 10 days; the hourly statistics stay. |
 
 Other price history providers can be added as a source later. Candidates found in Home Assistant

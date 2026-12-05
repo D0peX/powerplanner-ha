@@ -89,10 +89,22 @@ def hourly_rows(imp: Dict[datetime, float], exp: Dict[datetime, float],
 
 
 def tibber_hourly(consumption: Dict[datetime, float], cost: Dict[datetime, float],
+                  production: Optional[Dict[datetime, float]] = None,
+                  profit: Optional[Dict[datetime, float]] = None,
                   min_kwh: float = 0.05) -> Dict[datetime, float]:
-    """All-in import price per hour = cost / consumption (Tibber statistics). Hours with almost no
-    consumption give no reliable price and are left out (hourly_rows bridges short gaps)."""
-    return {h: cost[h] / c for h, c in consumption.items() if c >= min_kwh and h in cost}
+    """All-in import price per hour from Tibber statistics.
+
+    Normally cost / consumption. Sunny hours often have (almost) no consumption, only feed-in;
+    there the price is profit / production. On the reference install that was the price sensor's
+    import price minus the sales fee (2.48 ct incl. VAT in 2026, 0 in Dec 2025), so those hours are
+    priced slightly low. Without this fallback they were skipped, and with them most of the
+    feed-in (1221 of 1753 kWh in a year), which is exactly what a battery would store.
+    """
+    out = {h: cost[h] / c for h, c in consumption.items() if c >= min_kwh and h in cost}
+    for h, p in (production or {}).items():
+        if h not in out and p >= min_kwh and profit and h in profit:
+            out[h] = profit[h] / p
+    return out
 
 
 def scenario_rows(rows: List[Row], scenario: str, energy_tax: float, energy_tax_2027: float,
