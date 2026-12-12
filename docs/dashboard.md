@@ -151,7 +151,11 @@ The explanation of a block is that of its first quarter.
 
 `sensor.powerplanner_savings_today` and `sensor.powerplanner_savings_total` (EUR, incl. wear) come
 from the meter registers and battery counters per quarter (`core/savings.py`):
-saving = cost without battery - cost with battery - wear. The total has `state_class: total`, so
+saving = cost without battery - cost with battery - wear, with energy bought for later booked on
+the day it is used: charging adds its cost to a stock, and every stored kWh that leaves the battery
+(discharge, conversion and standby losses) is charged at the stock's average cost (`Inventory`,
+followed on the measured SOC). `cash_saving_eur` per day keeps the plain cash view. Over a long period
+both are equal except for the cost of what is still stored. The total has `state_class: total`, so
 HA's statistics show it per day, month or year (the view's "Savings" section uses a
 statistics-graph with `stat_types: [change]`, `period: day`). The `days` attribute of the total
 (last 31 days) feeds the day table: without/with battery, wear, saving, charged and discharged kWh

@@ -125,3 +125,45 @@ def test_restart_inside_a_quarter_still_closes_it():
     stale = ShadowLog(entries=stored["entries"], counters={**stored["counters"], "at": (T0 - Q).isoformat()})
     stale.close_quarter(10.5, 5.0, 1000.6, 200.0)
     assert stale.entries[0].actual_charge_kwh is None
+
+
+def test_inventory_books_energy_on_the_day_it_is_used():
+    """11-12 Dec 2026: 2 kWh bought at 30 ct on Friday, used on Saturday at 40 ct. Friday showed
+    -EUR 0.60 + what was used; with inventory accounting the cost moves to Saturday."""
+    eta_c = 0.88 ** 0.5
+    log = ShadowLog()
+    fri, sat = T0, T0 + timedelta(days=1)
+    soc = 1.0
+    log.close_quarter(10.0, 5.0, 1000.0, 200.0, soc_end_kwh=soc, eta_c=eta_c)
+    # Friday night: charge 2 kWh (AC) on top of 0.5 kWh house load.
+    log.open_quarter(fri, "CHARGE_GRID", -8000, 0.30, price_exp=0.30, soc_kwh=soc)
+    soc += 2.0 * eta_c
+    log.close_quarter(12.0, 5.0, 1002.5, 200.0, soc_end_kwh=soc, eta_c=eta_c)
+    # Saturday evening: discharge everything that was added (2 x 0.88 = 1.76 kWh AC) into a 2 kWh load.
+    log.open_quarter(sat, "DISCHARGE", 7040, 0.40, price_exp=0.40, soc_kwh=soc)
+    soc -= 1.76 / (0.88 ** 0.5)
+    log.close_quarter(12.0, 6.76, 1002.74, 200.0, soc_end_kwh=soc, eta_c=eta_c)
+    log.open_quarter(sat + Q, "IDLE", 0, 0.40, soc_kwh=soc)
+    d_fri = day_summary(log.entries, fri, fri + timedelta(days=1), 0.0)
+    d_sat = day_summary(log.entries, sat, sat + timedelta(days=1), 0.0)
+    assert d_fri["cash_saving_eur"] == pytest.approx(-0.60)
+    assert d_fri["saving_eur"] == pytest.approx(0.0, abs=1e-3)  # bought for later: no loss yet
+    # Saturday: avoided 1.76 kWh at 40 ct, minus the 2 kWh x 30 ct the stored energy cost.
+    assert d_sat["cash_saving_eur"] == pytest.approx(1.76 * 0.40)
+    assert d_sat["saving_eur"] == pytest.approx(1.76 * 0.40 - 0.60, abs=1e-3)
+    assert d_fri["saving_eur"] + d_sat["saving_eur"] == pytest.approx(
+        d_fri["cash_saving_eur"] + d_sat["cash_saving_eur"], abs=1e-3)  # same total once used
+    assert d_sat["inventory_quarters"] == 1
+
+
+def test_inventory_restarts_on_unknown_soc_and_survives_storage():
+    log = ShadowLog()
+    log.close_quarter(10.0, 5.0, soc_end_kwh=2.0)
+    log.open_quarter(T0, "IDLE", 0, 0.30, soc_kwh=2.0)
+    log.close_quarter(10.0, 5.0, soc_end_kwh=1.99)  # standby drain: 0.01 kWh expensed
+    assert log.entries[0].cogs_eur == pytest.approx(0.01 * 0.30 / 0.93, abs=1e-5)
+    again = ShadowLog(entries=log.to_list(), counters=log.counters_state())
+    assert again.inventory.energy_kwh == 1.99
+    log.open_quarter(T0 + Q, "IDLE", 0, 0.30, soc_kwh=None)
+    log.close_quarter(10.0, 5.0, soc_end_kwh=1.98)
+    assert log.entries[1].cogs_eur is None and log.inventory.pool_eur is None

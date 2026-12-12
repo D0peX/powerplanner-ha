@@ -13,6 +13,15 @@ The baseline nets import and export within a quarter while the actual cost uses 
 registers; under netting (2026, p_exp = p_imp) this makes no difference, from 2027 it slightly
 favours the baseline (savings understated, never overstated).
 
+Inventory accounting (`Inventory`, booked per quarter by the quarter log): charging adds what the
+energy cost to a pool (import price, or the export price when the house had a surplus, i.e. PV),
+and every DC kWh that leaves the battery (discharge, conversion losses, standby drain) is expensed
+at the pool's average cost. The day's `saving_eur` then counts energy bought for later on the day
+it is used: saving = baseline - actual - wear + charge cost - cost of energy used. Over a long
+period it equals the cash saving minus the change in the stored energy's cost; `cash_saving_eur`
+keeps the plain cash view. Found live (11 Dec 2026): 2 kWh bought at 30 ct on Friday and used on
+Saturday showed as -EUR 0.30 on Friday.
+
 Per day the SOC change is valued separately (a day that ends with a full battery is not a loss):
     adjusted = saving + (soc_end - soc_start) x value
 with `value` the planner's terminal value per stored (DC) kWh for that day. The hindsight
@@ -26,13 +35,49 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Iterable, List, Optional, Sequence
+from typing import Iterable, List, Optional, Sequence, Tuple
 
 from .models import BatterySpec, Interval, PlannerConfig
 from .planner import plan
 
 QUARTER = timedelta(minutes=15)
 FULL_SAMPLE_S = 0.9 * 900  # P1-sample fallback only for quarters that were almost fully sampled
+
+
+REANCHOR_KWH = 0.5  # stored energy jumped by more than this (restart, SOC reset): start the pool again
+
+
+@dataclass
+class Inventory:
+    """Cost of the energy in the battery, followed on the measured SOC (DC kWh)."""
+
+    pool_eur: Optional[float] = None
+    energy_kwh: Optional[float] = None
+
+    def book(self, charged_kwh: float, charge_price: float, soc_start_kwh: Optional[float],
+             soc_end_kwh: Optional[float], eta_c: float) -> Tuple[Optional[float], Optional[float]]:
+        """One quarter: (cost of the energy charged, cost of the stored energy that left), EUR.
+
+        Unknown SOC: nothing booked and the pool restarts later. The first quarter (or after a jump)
+        values what is already stored as if charged now (charge price / eta_c per stored kWh).
+        """
+        if soc_start_kwh is None or soc_end_kwh is None:
+            self.pool_eur = self.energy_kwh = None
+            return None, None
+        if (self.pool_eur is None or self.energy_kwh is None
+                or abs(self.energy_kwh - soc_start_kwh) > REANCHOR_KWH):
+            self.pool_eur = max(soc_start_kwh, 0.0) * charge_price / eta_c  # as if charged now
+        added = charged_kwh * charge_price
+        e_in = max(soc_start_kwh, 0.0) + charged_kwh * eta_c
+        cost_per_kwh = (self.pool_eur + added) / e_in if e_in > 1e-6 else charge_price
+        used = max(e_in - soc_end_kwh, 0.0)
+        cogs = cost_per_kwh * used
+        self.pool_eur = self.pool_eur + added - cogs
+        self.energy_kwh = soc_end_kwh
+        return added, cogs
+
+    def to_dict(self) -> dict:
+        return {"pool_eur": self.pool_eur, "energy_kwh": self.energy_kwh}
 
 
 @dataclass(frozen=True)
@@ -46,6 +91,8 @@ class QuarterMoney:
     discharged_kwh: float
     soc_start_kwh: Optional[float]
     source: str  # "registers" | "p1 samples"
+    charge_cost_eur: Optional[float] = None  # inventory: cost of the energy charged
+    cogs_eur: Optional[float] = None         # inventory: cost of the stored energy that left
 
     @property
     def net_load_kwh(self) -> float:
@@ -79,7 +126,8 @@ def quarter_money(entry) -> Optional[QuarterMoney]:
     else:
         return None
     return QuarterMoney(datetime.fromisoformat(entry.start), entry.price_imp, p_exp, imp, exp,
-                        entry.actual_charge_kwh, entry.actual_discharge_kwh, entry.soc_kwh, src)
+                        entry.actual_charge_kwh, entry.actual_discharge_kwh, entry.soc_kwh, src,
+                        getattr(entry, "charge_cost_eur", None), getattr(entry, "cogs_eur", None))
 
 
 def _expected_quarters(start: datetime, end: datetime) -> int:
@@ -102,7 +150,12 @@ def day_summary(entries: Sequence, start: datetime, end: datetime, wear_eur_per_
     ch = sum(m.charged_kwh for m in qm)
     dis = sum(m.discharged_kwh for m in qm)
     wear = wear_eur_per_kwh * dis
-    saving = base - act - wear
+    cash = base - act - wear
+    # Inventory view where booked, cash view for quarters without (older logs, unknown SOC).
+    deferred = sum((m.charge_cost_eur - m.cogs_eur) for m in qm
+                   if m.charge_cost_eur is not None and m.cogs_eur is not None)
+    booked = sum(1 for m in qm if m.charge_cost_eur is not None and m.cogs_eur is not None)
+    saving = cash + deferred
     socs = [m.soc_start_kwh for m in qm if m.soc_start_kwh is not None]
     soc0 = socs[0] if socs else None
     soc1 = soc_end_kwh if soc_end_kwh is not None else (socs[-1] if socs else None)
@@ -114,6 +167,8 @@ def day_summary(entries: Sequence, start: datetime, end: datetime, wear_eur_per_
         "actual_eur": round(act, 3),
         "wear_eur": round(wear, 3),
         "saving_eur": round(saving, 3),
+        "cash_saving_eur": round(cash, 3),
+        "inventory_quarters": booked,
         "charged_kwh": round(ch, 3),
         "discharged_kwh": round(dis, 3),
         "avg_charge_ct": round(sum(m.charge_price * m.charged_kwh for m in qm) / ch * 100, 1) if ch > 0.01 else None,
@@ -130,7 +185,7 @@ def day_summary(entries: Sequence, start: datetime, end: datetime, wear_eur_per_
                     pv_kwh=max(-m.net_load_kwh, 0.0)) for m in qm]
     best = plan(ivs, battery, soc0, PlannerConfig(min_margin_eur_per_kwh=0.0))
     value = best.terminal_value_eur_per_kwh * battery.eta_d  # per stored (DC) kWh, as in the DP
-    adj = saving + (soc1 - soc0) * value
+    adj = cash + (soc1 - soc0) * value  # hindsight comparison stays on the cash + SOC basis
     hind = best.savings_eur + (best.quarters[-1].soc_end_kwh - soc0) * value
     out.update({
         "value_ct": round(value * 100, 1),

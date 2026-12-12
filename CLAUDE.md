@@ -809,6 +809,15 @@ near full, so no taper at 1.5 kW):
 - Frank Energie Slim Handelen: not for the Marstek (no integration per several secondary sources,
   unverified with Frank); it would also hand control to Frank (single writer).
 
+v0.5.3 (13 Dec 2026): savings per day with **inventory accounting** (maintainer: yes). Charging adds
+its cost to a stock (import price, export price when the house had a surplus), every DC kWh that
+leaves the battery (discharge, losses, standby drain) is expensed at the stock's average cost; the
+stock follows the measured SOC and restarts (valued as if charged now) after unknown SOC or a jump
+> 0.5 kWh; persisted with the counter snapshot. Why: Friday 11 Dec showed -EUR 0.30 for 2 kWh bought at
+30 ct and used on Saturday. Also found: the first bar of the statistics graph (Sun 6 Dec, EUR 1.35)
+held only the evening, because the sensor appeared at 16:20 after the night's charging (real day:
+EUR 0.03); idle days show about -EUR 0.06 = the battery's own 7 W standby.
+
 Known gaps (next steps):
 - Load profile is net load (PV of past days included), PV forecast is subtracted again:
   underestimates daytime load on sunny days. Planned discharge shows ~922 W instead of 1000 W

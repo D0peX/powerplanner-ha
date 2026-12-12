@@ -903,7 +903,8 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         q = now.replace(minute=now.minute - now.minute % 15, second=0, microsecond=0)
         chg, dis = self._counters()
         if not self.shadow.entries or self.shadow.entries[-1].start != q.isoformat():
-            self.shadow.close_quarter(chg, dis, *self._grid_totals())
+            self.shadow.close_quarter(chg, dis, *self._grid_totals(), soc_end_kwh=state.soc_kwh,
+                                      eta_c=self.spec.eta_c if self.spec else 0.93)
             price = self._prices_at(q)
             cur, d = state.current, state.dispatch
             self.shadow.open_quarter(

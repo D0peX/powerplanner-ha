@@ -59,7 +59,9 @@ sections:
           {%- endfor %}
 
           Saving = cost without battery - cost with battery - wear, from the meter registers and
-          the battery counters per quarter. "Of best possible": the day replayed with hindsight
+          the battery counters per quarter. Energy bought for later counts on the day it is used,
+          at what it cost (charging, conversion and standby losses included); before 13 Dec 2026
+          the purchase counted on the day it was bought. "Of best possible": the day replayed with hindsight
           (prices and load known) by the same planner, both valued with the energy left in the
           battery at midnight; above 100 % means the battery did better than the configured
           efficiency assumes. Missing quarters (meter or battery data unavailable) are left out,

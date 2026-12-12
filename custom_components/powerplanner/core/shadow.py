@@ -12,6 +12,8 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from typing import List, Optional
 
+from .savings import Inventory
+
 QUARTER_S = 900.0
 MAX_SAMPLE_GAP_S = 120.0  # a longer meter silence is not integrated (unknown, not zero)
 
@@ -34,6 +36,8 @@ class ShadowEntry:
     grid_s: float = 0.0
     grid_import_kwh: Optional[float] = None  # meter import register delta over the quarter
     grid_export_kwh: Optional[float] = None  # meter export register delta over the quarter
+    charge_cost_eur: Optional[float] = None  # inventory: what the energy charged cost (core/savings.py)
+    cogs_eur: Optional[float] = None         # inventory: cost of the stored energy that left
 
     @property
     def planned_kwh(self) -> float:
@@ -64,6 +68,8 @@ class ShadowLog:
         self._grid_counters: Optional[tuple] = None  # (import_total, export_total) at last boundary
         # Counter readings survive a restart only for the quarter they were taken at: then that
         # quarter can still be closed at the next boundary (it used to be lost on every restart).
+        inv = (counters or {}).get("inventory") or {}
+        self.inventory = Inventory(inv.get("pool_eur"), inv.get("energy_kwh"))
         last = self.entries[-1] if self.entries else None
         if counters and last is not None and counters.get("at") == last.start:
             if counters.get("battery") and last.actual_charge_kwh is None:
@@ -103,7 +109,8 @@ class ShadowLog:
         e.grid_s += dt
 
     def close_quarter(self, charge_total: Optional[float], discharge_total: Optional[float],
-                      import_total: Optional[float] = None, export_total: Optional[float] = None) -> None:
+                      import_total: Optional[float] = None, export_total: Optional[float] = None,
+                      soc_end_kwh: Optional[float] = None, eta_c: float = 0.93) -> None:
         """Called at a boundary, before open_quarter: fill the previous quarter's actuals.
 
         import_total/export_total: grid meter registers (kWh, summed over tariffs). A missing
@@ -122,8 +129,17 @@ class ShadowLog:
             return
         if self._counters is not None and self.entries and self.entries[-1].actual_charge_kwh is None:
             c0, d0 = self._counters
-            self.entries[-1].actual_charge_kwh = round(max(charge_total - c0, 0.0), 4)
-            self.entries[-1].actual_discharge_kwh = round(max(discharge_total - d0, 0.0), 4)
+            e = self.entries[-1]
+            e.actual_charge_kwh = round(max(charge_total - c0, 0.0), 4)
+            e.actual_discharge_kwh = round(max(discharge_total - d0, 0.0), 4)
+            # Inventory: charged energy costs the export price when the house had a surplus (PV).
+            p_exp = e.price_exp if e.price_exp is not None else e.price_imp
+            surplus = (e.grid_import_kwh is not None and e.grid_export_kwh is not None and
+                       e.grid_import_kwh - e.grid_export_kwh + e.actual_discharge_kwh - e.actual_charge_kwh < 0)
+            added, cogs = self.inventory.book(e.actual_charge_kwh, p_exp if surplus else e.price_imp,
+                                              e.soc_kwh, soc_end_kwh, eta_c)
+            e.charge_cost_eur = None if added is None else round(added, 5)
+            e.cogs_eur = None if cogs is None else round(cogs, 5)
         self._counters = (charge_total, discharge_total)
 
     def summary(self) -> dict:
@@ -202,4 +218,5 @@ class ShadowLog:
         """Counter readings at the start of the open quarter, for storage across restarts."""
         return {"at": self.entries[-1].start if self.entries else None,
                 "battery": list(self._counters) if self._counters else None,
-                "grid": list(self._grid_counters) if self._grid_counters else None}
+                "grid": list(self._grid_counters) if self._grid_counters else None,
+                "inventory": self.inventory.to_dict()}
