@@ -11,6 +11,11 @@ No commissioning date or starting SOC is needed: any window with known end point
 The drain subtracted here must be the one the planner uses. If the planner models no standby
 (0 W), the measured efficiency then contains it, which is consistent: losses counted once.
 
+Window ends: only moments where the battery reached full charge (`full_charge_window`). The BMS
+re-calibrates its SOC there; elsewhere, and worst near the floor, the reported SOC drifts. Found on
+the reference install (Dec 2026): a 10-day window ending at 15 % SOC gave 0.927, while all 15
+pairs of full-charge moments in the same period gave 0.85 (no standby) / 0.88 (6.7 W standby).
+
 Uncertainty: SOC resolution at both ends plus the standby uncertainty over the window. The
 estimate is `usable` only with enough throughput and a narrow band; otherwise the planner keeps
 the configured value. Counter semantics (AC or DC side) are vendor specific and unverified for
@@ -21,12 +26,33 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Optional
+from datetime import datetime
+from typing import Optional, Sequence, Tuple
 
 MIN_CHARGED_KWH = 8.0
 MIN_DISCHARGED_KWH = 4.0
 MAX_HALF_WIDTH = 0.02
 PLAUSIBLE = (0.60, 0.99)
+FULL_PCT = 99.5     # SOC counted as "full" (BMS calibration point)
+REARM_PCT = 95.0    # SOC must drop below this before the next arrival at full counts
+
+
+def full_charge_window(soc: Sequence[Tuple[datetime, float]], full_pct: float = FULL_PCT,
+                       rearm_pct: float = REARM_PCT) -> Optional[Tuple[datetime, datetime]]:
+    """First and last moment the battery *arrived* at full charge, or None if fewer than two.
+
+    soc: (time, percent) in time order. An arrival is a step to >= full_pct after the SOC was
+    below rearm_pct, so a battery that sits at 100 % counts once.
+    """
+    arrivals = []
+    armed = False
+    for t, v in soc:
+        if v < rearm_pct:
+            armed = True
+        elif v >= full_pct and armed:
+            arrivals.append(t)
+            armed = False
+    return (arrivals[0], arrivals[-1]) if len(arrivals) >= 2 else None
 
 
 @dataclass(frozen=True)

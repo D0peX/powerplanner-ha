@@ -64,3 +64,12 @@ def test_shadow_log_compares_plan_with_counters():
     assert s["actual_discharge_kwh"] == pytest.approx(0.25) and s["actual_charge_kwh"] == pytest.approx(0.3)
     again = ShadowLog(entries=log.to_list())
     assert again.summary() == s
+
+
+def test_agreement_uses_the_plan_not_the_executor_cap():
+    log = ShadowLog()
+    t0 = datetime(2026, 12, 8, 17, tzinfo=UTC)
+    log.close_quarter(100.0, 50.0)
+    log.open_quarter(t0, "DISCHARGE", 1000.0, 0.41, dp_power_w=600.0)  # window cap 1000 W, plan 600 W
+    log.close_quarter(100.0, 50.15)
+    assert log.summary()["planned_discharge_kwh"] == pytest.approx(0.15)

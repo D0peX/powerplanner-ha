@@ -195,7 +195,8 @@ The device page separates what happens from what you can set.
 | `select.powerplanner_controller_response` | `aggressive`, `balanced` or `smooth`: how fast the controller follows the meter |
 | `number.powerplanner_min_margin_ct` | Minimum gain per kWh after losses and wear (default 3 ct) |
 | `number.powerplanner_window_tol_ct` | Price tolerance that widens a window (default 1 ct) |
-| `number.powerplanner_wear_ct`, `_eta_rt` | Battery wear per discharged kWh, round-trip efficiency |
+| `number.powerplanner_wear_ct` | Battery wear per discharged kWh |
+| `select.powerplanner_efficiency_source`, `number.powerplanner_eta_rt` | `measured` (default): round-trip efficiency measured between two full charges in the last 10 days; `eta_rt` is only the fallback. `manual`: always `eta_rt` |
 
 **Diagnostic**: margin now, stored cost (what the energy in the battery cost; shown, never
 used for decisions), terminal value, efficiency (measured or setting, with

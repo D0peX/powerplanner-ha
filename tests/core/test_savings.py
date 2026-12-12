@@ -108,3 +108,20 @@ def test_shadow_log_records_grid_registers_and_never_guesses():
     assert log.entries[1].grid_import_kwh is None  # unknown, not zero
     assert log.entries[2].grid_import_kwh is None  # no valid start reading for quarter 3 either
     assert ShadowLog(entries=log.to_list()).entries[0].grid_import_kwh == 0.25  # survives storage
+
+
+def test_restart_inside_a_quarter_still_closes_it():
+    """6, 9 and 11 Dec 2026: every HA restart lost the quarter it happened in."""
+    log = ShadowLog()
+    log.close_quarter(10.0, 5.0, 1000.0, 200.0)
+    log.open_quarter(T0, "IDLE", 0, 0.4)
+    stored = {"entries": log.to_list(), "counters": log.counters_state()}  # saved on HA stop
+    restarted = ShadowLog(entries=stored["entries"], counters=stored["counters"])
+    restarted.close_quarter(10.5, 5.0, 1000.6, 200.0)  # next boundary after the restart
+    restarted.open_quarter(T0 + Q, "IDLE", 0, 0.4)
+    e = restarted.entries[0]
+    assert (e.actual_charge_kwh, e.grid_import_kwh) == (0.5, pytest.approx(0.6))
+    # A snapshot that belongs to another quarter is not used (unknown, not a wrong number).
+    stale = ShadowLog(entries=stored["entries"], counters={**stored["counters"], "at": (T0 - Q).isoformat()})
+    stale.close_quarter(10.5, 5.0, 1000.6, 200.0)
+    assert stale.entries[0].actual_charge_kwh is None

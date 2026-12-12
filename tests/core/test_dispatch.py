@@ -113,3 +113,24 @@ def test_no_opportunistic_absorb_when_export_pays_more():
     # The reason is visible, with the numbers (netting: export earns the import price).
     assert d.note.startswith("PV surplus is exported: export 30.0 ct >= stored value")
     assert f"x eta {bat.eta_rt:.2f}" in d.note
+
+
+def test_export_bias_grows_only_when_export_is_worth_little():
+    from core.dispatch import MAX_BIAS_FACTOR, export_bias_factor
+
+    assert export_bias_factor(0.40, 0.40, 0.33) == 1.0  # netting: exporting loses nothing
+    f = export_bias_factor(0.40, 0.05, 0.30)  # 2027: export loses 25 ct, import costs 10 ct
+    assert 2.0 < f < MAX_BIAS_FACTOR
+    assert export_bias_factor(0.40, -0.02, 0.40) == MAX_BIAS_FACTOR  # import costs nothing extra
+
+
+def test_follower_applies_the_bias_factor():
+    from core.dispatch import Dispatch
+    from core.follow import FollowerConfig, LoadFollower
+    from core.models import BatterySpec, Mode
+
+    bat = BatterySpec(5.12, 0.12, 1.0, 1500, 1000, 0.87, 0.04)
+    prof = FollowerConfig(bias_w=25, deadband_w=0, max_step_w=5000, smoothing=1.0, min_interval_s=0)
+    base = LoadFollower(bat, prof).update(Dispatch(Mode.DISCHARGE, True, 1000, 1.0), 600, 0, 3.0)
+    wide = LoadFollower(bat, prof).update(Dispatch(Mode.DISCHARGE, True, 1000, 1.0, bias_factor=2.4), 600, 0, 3.0)
+    assert base.watts == 575 and abs(wide.watts - (600 - 60)) < 1e-6

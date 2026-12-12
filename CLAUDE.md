@@ -792,6 +792,23 @@ the price and battery charts show it in a custom `EVAL:` tooltip that reads
 `document.querySelector('home-assistant').hass` (checked in headless Chrome; past quarters show
 measured vs planned and the reason code in words).
 
+v0.5.2 (12 Dec 2026), review of 2-12 Dec live data (EUR 5.98 in 13 days; 76-91 % of hindsight on the
+dear days; charge power within 1-2 % of the command; BMS charge-current limit 100 -> 80 -> 50 A only
+near full, so no taper at 1.5 kW):
+- Efficiency measured only between two arrivals at full charge (`full_charge_window`): a window ending
+  at 15 % SOC gave 0.927 (used live, made 30 -> 39 ct cycles look worth 3.1 ct); full-to-full pairs
+  gave 0.85 / 0.88 with 6.7 W standby. UX trap found: the maintainer had set `eta_rt` 0.87 believing it
+  was used, but the source select was still `measured`; README now says `eta_rt` is only the fallback.
+- Counter readings survive a restart (`shadow_counters` in the store): each HA restart lost one quarter
+  and with it the day's hindsight score (6, 9, 11 Dec).
+- Shadow agreement compares with the DP power, not the executor cap (it showed 20 % "short").
+- Discharge bias x `export_bias_factor` (1 with netting, up to 3x when exported battery energy is worth
+  little): measured 1.4 of 25.7 kWh battery energy exported during discharge (heat-pump swings), ~2.5 kWh
+  import while the battery could give more. Starting values; tune in Jan 2027 on real export prices.
+- PV-surplus note only while `sun.sun` is above the horizon.
+- Frank Energie Slim Handelen: not for the Marstek (no integration per several secondary sources,
+  unverified with Frank); it would also hand control to Frank (single writer).
+
 Known gaps (next steps):
 - Load profile is net load (PV of past days included), PV forecast is subtracted again:
   underestimates daytime load on sunny days. Planned discharge shows ~922 W instead of 1000 W

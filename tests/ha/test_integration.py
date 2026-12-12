@@ -461,24 +461,27 @@ async def test_standby_loss_without_history_is_zero_and_says_so(hass: HomeAssist
 
 async def test_efficiency_measured_from_counters_and_manual_override(hass: HomeAssistant, amsterdam,
                                                                      monkeypatch) -> None:
-    """Counter + SOC history over the window gives the round trip; `manual` keeps the setting."""
+    """Counter + SOC history between two full charges gives the round trip; `manual` keeps the
+    setting. The window's own end (low SOC, drifting BMS estimate) must not be used."""
     from homeassistant.core import State
 
     from custom_components.powerplanner.coordinator import PowerplannerCoordinator
 
     b = marstek_battery("m1")
     now = dt_util.utcnow()
-    t0 = now - timedelta(days=9)
-    e = 0.88 ** 0.5
-    ch, dis = 30.0, 24.0
-    end_kwh = 2.0 + ch * e - dis / e  # no idle stretch -> standby 0 W, nothing subtracted
+    t0, ta, tm, tb = (now - timedelta(days=d) for d in (9, 8, 5, 2))
+    ch, dis = 30.0, 30.0 * 0.88  # full -> full: ch x e - dis / e = 0 with e^2 = 0.88
+    # After the second full charge: 4 kWh out, SOC reported at 15 % although the counters say
+    # 100 % - 4.0/e would be ~17 %: a drifting end that would push the result up (as on 12 Dec).
 
     def fake_history(self, start, end, entity_ids):
-        def pts(eid, a, z):
-            return [State(eid, f"{a:.4f}", last_changed=t0), State(eid, f"{z:.4f}", last_changed=now)]
-        return {b["soc"]: pts(b["soc"], 2.0 / 5.12 * 100, end_kwh / 5.12 * 100),
-                b["charge_counter"]: pts(b["charge_counter"], 164.0, 164.0 + ch),
-                b["discharge_counter"]: pts(b["discharge_counter"], 141.0, 141.0 + dis),
+        def st(eid, pts):
+            return [State(eid, f"{v:.4f}", last_changed=t) for t, v in pts]
+        return {b["soc"]: st(b["soc"], [(t0, 50.0), (ta, 100.0), (tm, 40.0), (tb, 100.0), (now, 15.0)]),
+                b["charge_counter"]: st(b["charge_counter"], [(t0, 160.0), (ta, 164.0), (tb, 164.0 + ch),
+                                                             (now, 164.0 + ch)]),
+                b["discharge_counter"]: st(b["discharge_counter"], [(t0, 140.0), (ta, 141.0),
+                                                                   (tb, 141.0 + dis), (now, 145.0 + dis)]),
                 b["power"]: [State(b["power"], "500", last_changed=t0)]}
 
     monkeypatch.setattr(PowerplannerCoordinator, "_history", fake_history)
@@ -580,3 +583,29 @@ async def test_sizing_entry_next_to_a_planner_but_one_planner_only(hass: HomeAss
     r = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
     r = await hass.config_entries.flow.async_configure(r["flow_id"], {"next_step_id": "sizing"})
     assert r["type"] is FlowResultType.FORM and r["step_id"] == "sizing"
+
+
+async def test_efficiency_needs_two_full_charges(hass: HomeAssistant, amsterdam, monkeypatch) -> None:
+    from homeassistant.core import State
+
+    from custom_components.powerplanner.coordinator import PowerplannerCoordinator
+
+    b = marstek_battery("m1")
+    now = dt_util.utcnow()
+    t0 = now - timedelta(days=9)
+
+    def fake_history(self, start, end, entity_ids):
+        def st(eid, a, z):
+            return [State(eid, f"{a:.4f}", last_changed=t0), State(eid, f"{z:.4f}", last_changed=now)]
+        return {b["soc"]: st(b["soc"], 40.0, 15.0), b["charge_counter"]: st(b["charge_counter"], 160.0, 190.0),
+                b["discharge_counter"]: st(b["discharge_counter"], 140.0, 166.0),
+                b["power"]: [State(b["power"], "500", last_changed=t0)]}
+
+    monkeypatch.setattr(PowerplannerCoordinator, "_history", fake_history)
+    _register_tibber(hass)
+    _marstek_states(hass, "m1")
+    _other_states(hass)
+    entry = await _setup(hass)
+    eff = hass.states.get("sensor.powerplanner_efficiency")
+    assert float(eff.state) == 85.0 and "two full charges" in eff.attributes["measured_note"]
+    assert entry.runtime_data.spec.eta_rt == pytest.approx(0.85)

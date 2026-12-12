@@ -38,3 +38,16 @@ def test_uncertain_window_is_not_usable():
 def test_implausible_value_is_rejected():
     est = measure_eta_rt(10.0, 9.9, 2.0, 4.0, 24)
     assert not est.usable and "implausible" in est.note
+
+
+def test_full_charge_window_uses_arrivals_at_full():
+    from datetime import datetime, timedelta, timezone
+
+    from core.efficiency import full_charge_window
+
+    t = datetime(2026, 12, 3, tzinfo=timezone.utc)
+    h = timedelta(hours=1)
+    soc = [(t, 40.0), (t + h, 100.0), (t + 2 * h, 100.0), (t + 3 * h, 98.0), (t + 4 * h, 100.0),  # sits at full
+           (t + 5 * h, 30.0), (t + 9 * h, 99.6), (t + 10 * h, 15.0)]
+    assert full_charge_window(soc) == (t + h, t + 9 * h)  # 98 % is not a new arrival (re-arm < 95 %)
+    assert full_charge_window(soc[:5]) is None  # one arrival only

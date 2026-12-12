@@ -59,6 +59,31 @@ class Dispatch:
     limit_kwh: Optional[float]  # follow discharge: floor; follow absorb: ceiling; fixed: planned SOC end
     window: Optional[Window] = None
     note: str = ""  # idle quarters: what happens to unforecast PV surplus, and why
+    bias_factor: float = 1.0  # follow discharge: multiplies the residual-import bias (export_bias_factor)
+
+
+MAX_BIAS_FACTOR = 3.0
+
+
+def export_bias_factor(p_imp: float, p_exp: float, keep_value: float) -> float:
+    """How much more residual import the follower should keep while discharging.
+
+    Load swings (heat-pump cycling) make the follower overshoot: for a moment battery energy goes
+    to the grid. Measured on the reference install (3-12 Dec 2026): 1.4 of 25.7 kWh discharged
+    (5.5 %), plus ~2.5 kWh import while the battery could have given more. The bias trades the two:
+      exporting 1 kWh of battery energy loses  keep_value - p_exp   (stored energy sold cheap)
+      importing 1 kWh instead               costs p_imp - keep_value (would have been covered)
+    With netting (p_exp = p_imp) exporting loses nothing: factor 1 (bias unchanged). From 2027
+    export is worth little and the factor grows with the share of the export loss, up to 3x.
+    keep_value: what a delivered kWh is worth when kept (stored value per AC kWh). Starting values,
+    to be tuned on real 2027 export prices.
+    """
+    lose_export = max(keep_value - p_exp, 0.0)
+    lose_import = max(p_imp - keep_value, 0.0)
+    if lose_export <= 0.0:
+        return 1.0
+    share = lose_export / (lose_export + lose_import) if lose_export + lose_import > 0 else 1.0
+    return 1.0 + (MAX_BIAS_FACTOR - 1.0) * share
 
 
 def windows(plan: Plan, intervals: Sequence[Interval], battery: BatterySpec,
@@ -138,7 +163,10 @@ def dispatch_for(plan: Plan, wins: Sequence[Window], index: int, battery: Batter
     for w in wins:
         if w.contains(q.start):
             if w.kind == "discharge":
-                return Dispatch(Mode.DISCHARGE, True, battery.max_discharge_w, w.limit_kwh, w)
+                iv = next((i for i in intervals or [] if i.start == q.start), None)
+                f = 1.0 if iv is None else export_bias_factor(
+                    iv.p_imp, iv.p_exp, q.stored_value_eur_per_kwh * battery.eta_d)
+                return Dispatch(Mode.DISCHARGE, True, battery.max_discharge_w, w.limit_kwh, w, bias_factor=f)
             return Dispatch(Mode.ABSORB_PV, True, -battery.max_charge_w, w.limit_kwh, w)
     if q.power_w < -_W:
         return Dispatch(Mode.CHARGE_GRID, False, q.power_w, q.soc_end_kwh)

@@ -58,7 +58,7 @@ from .core.savings import day_summary, merge_days
 from .core.shadow import ShadowLog
 from .core.solar import p90_from_p50, solar_noon, spread_total
 from .core.standby import StandbyEstimate, estimate_standby_w
-from .core.efficiency import EfficiencyEstimate, measure_eta_rt
+from .core.efficiency import full_charge_window, EfficiencyEstimate, measure_eta_rt
 from .core.tariff import nl_profile
 
 _LOGGER = logging.getLogger(__name__)
@@ -157,7 +157,7 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
     # ---------------------------------------------------------------- lifecycle
     async def async_load(self) -> None:
         data = await self._store.async_load() or {}
-        self.shadow = ShadowLog(entries=data.get("shadow", []))
+        self.shadow = ShadowLog(entries=data.get("shadow", []), counters=data.get("shadow_counters"))
         self.days = list(data.get("days", []))
         t = data.get("tracker")
         if t:
@@ -218,7 +218,7 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
                        "battery_w": round(batt), "net_load_w": round(p1 + batt), "soc_kwh": round(soc, 3),
                        "limit_kwh": None if d.limit_kwh is None else round(d.limit_kwh, 2),
                        "dispatch": d.mode.value, "window": None if w is None else w.to_dict(),
-                       "surplus": d.note or None}
+                       "surplus": (d.note or None) if self._sun_up() else None}
         changed = new != self.setpoint
         if changed:
             self.setpoint = new
@@ -283,6 +283,11 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
             finally:
                 self._control_busy = False
         self.hass.async_create_task(run(), eager_start=True)
+
+    def _sun_up(self) -> bool:
+        """PV-surplus notes only make sense in daylight (sun.sun; without it: assume daylight)."""
+        sun = self.hass.states.get("sun.sun")
+        return sun is None or sun.state != "below_horizon"
 
     # ---------------------------------------------------------------- missing live data
     def missing_text(self) -> str:
@@ -363,6 +368,7 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         t = self.tracker
         return {
             "shadow": self.shadow.to_list(),
+            "shadow_counters": self.shadow.counters_state(),
             "days": self.days,
             "tracker": None if t is None else {
                 "eta_c": t.eta_c, "eta_d": t.eta_d, "energy_dc_kwh": t.energy_dc_kwh,
@@ -551,6 +557,7 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         ch = dis = e0 = e1 = 0.0
         res = 0.0
         t_first: datetime | None = None
+        unit_hours: list[float] = []
         for b in self._batteries():
             ids = [b.get("soc"), b.get("charge_counter"), b.get("discharge_counter")]
             cap = self._num(b.get("capacity_entity"), "energy") or float(b.get("capacity_kwh") or 0)
@@ -579,8 +586,13 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
                 if any(b2 < a2 - 0.01 for (_, a2), (_, b2) in zip(pts, pts[1:])):
                     self._eta, self._eta_note = None, "lifetime counter went down (reset?): skipped"
                     return
-            t0 = max(soc[0][0], cc[0][0], dc[0][0])
-            t_first = t0 if t_first is None else max(t_first, t0)
+            # Only between two arrivals at full charge: the BMS re-calibrates its SOC there.
+            win = full_charge_window(soc)
+            if win is None:
+                self._eta, self._eta_note = None, (f"needs two full charges (100 %) in the last "
+                                                   f"{EFFICIENCY_DAYS} days per unit")
+                return
+            t0, t1 = win
 
             def at(pts: list[tuple[datetime, float]], t: datetime) -> float:
                 v = pts[0][1]
@@ -590,16 +602,19 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
                     v = x
                 return v
 
-            ch += cc[-1][1] - at(cc, t0)
-            dis += dc[-1][1] - at(dc, t0)
+            ch += at(cc, t1) - at(cc, t0)
+            dis += at(dc, t1) - at(dc, t0)
             e0 += at(soc, t0) / 100 * cap
-            e1 += soc[-1][1] / 100 * cap
+            e1 += at(soc, t1) / 100 * cap
+            unit_hours.append((t1 - t0).total_seconds() / 3600)
+            t_first = t0 if t_first is None else min(t_first, t0)
             steps = [abs(b2 - a2) for (_, a2), (_, b2) in zip(soc, soc[1:]) if abs(b2 - a2) > 1e-6]
             res += min(min(steps) if steps else 1.0, 1.0) / 100 * cap  # SOC step, at most 1 %
         if t_first is None:
             self._eta, self._eta_note = None, "no battery"
             return
-        hours = (now - t_first).total_seconds() / 3600
+        # Units have their own windows: the summed drain is standby/unit x the sum of unit hours.
+        hours = sum(unit_hours) / len(unit_hours)
         sb = self._standby.watts if self._standby else 0.0
         est = measure_eta_rt(ch, dis, e0, e1, hours, standby_w=sb,
                              standby_uncertainty_w=1.5 * len(self._batteries()) if self._standby else 0.0,
@@ -852,7 +867,7 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         state.dispatch = d
         state.mode, state.power_w, state.reason = d.mode.value, round(d.power_w), cur.reason
         state.explanation = cur.explanation
-        if d.window is None and d.note:
+        if d.window is None and d.note and self._sun_up():
             state.explanation = f"{cur.explanation}. {d.note}"
         if d.window is not None:
             w = d.window

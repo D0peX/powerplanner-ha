@@ -94,7 +94,8 @@ class LoadFollower:
             if soc_kwh <= floor + c.limit_hysteresis_kwh:
                 return Setpoint(0.0, "at_floor")
             cap = min(d.power_w, b.max_discharge_w)
-            return Setpoint(max(min(net_w - c.bias_w, cap), 0.0), "follow_load")
+            bias = c.bias_w * d.bias_factor  # more margin when exported battery energy is worth little
+            return Setpoint(max(min(net_w - bias, cap), 0.0), "follow_load")
         if d.follow and d.power_w < 0:
             ceil = b.e_max if d.limit_kwh is None else min(d.limit_kwh, b.e_max)
             if soc_kwh >= ceil - c.limit_hysteresis_kwh:

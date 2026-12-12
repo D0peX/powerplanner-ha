@@ -37,7 +37,14 @@ class ShadowEntry:
 
     @property
     def planned_kwh(self) -> float:
-        return self.planned_power_w / 1000 * 0.25
+        """What the plan expected this quarter: the DP's energy, not the executor's cap.
+
+        In a discharge window the instruction is "up to max_discharge_w" and an idle quarter may
+        carry "absorb surplus up to max_charge_w"; counting those caps as planned made the agreement
+        look 20 % short (Dec 2026) while the battery did what was planned.
+        """
+        w = self.dp_power_w if self.dp_power_w is not None else self.planned_power_w
+        return w / 1000 * 0.25
 
     @property
     def actual_net_kwh(self) -> Optional[float]:
@@ -49,11 +56,20 @@ class ShadowEntry:
 class ShadowLog:
     """Ring buffer of quarters (default 7 days)."""
 
-    def __init__(self, max_entries: int = 7 * 96, entries: Optional[List[dict]] = None):
+    def __init__(self, max_entries: int = 7 * 96, entries: Optional[List[dict]] = None,
+                 counters: Optional[dict] = None):
         self.max_entries = max_entries
         self.entries: List[ShadowEntry] = [ShadowEntry(**e) for e in (entries or [])]
         self._counters: Optional[tuple] = None  # (charge_total, discharge_total) at last boundary
         self._grid_counters: Optional[tuple] = None  # (import_total, export_total) at last boundary
+        # Counter readings survive a restart only for the quarter they were taken at: then that
+        # quarter can still be closed at the next boundary (it used to be lost on every restart).
+        last = self.entries[-1] if self.entries else None
+        if counters and last is not None and counters.get("at") == last.start:
+            if counters.get("battery") and last.actual_charge_kwh is None:
+                self._counters = tuple(counters["battery"])
+            if counters.get("grid") and last.grid_import_kwh is None:
+                self._grid_counters = tuple(counters["grid"])
         self._grid_prev: Optional[tuple] = None  # (time, W) of the last grid sample
 
     def open_quarter(self, start: datetime, mode: str, power_w: float, price_imp: float, *,
@@ -181,3 +197,9 @@ class ShadowLog:
 
     def to_list(self) -> List[dict]:
         return [asdict(e) for e in self.entries]
+
+    def counters_state(self) -> dict:
+        """Counter readings at the start of the open quarter, for storage across restarts."""
+        return {"at": self.entries[-1].start if self.entries else None,
+                "battery": list(self._counters) if self._counters else None,
+                "grid": list(self._grid_counters) if self._grid_counters else None}
