@@ -862,6 +862,25 @@ spring/summer. Upper bound of the whole item: backtest forecast vs oracle load ~
    lowers bias without losing money; otherwise documented and dropped.
 6. HA wiring, core + HA tests, docs. Afterwards: README update with new example charts that show the
    forecast (maintainer's request).
+Backtest 20 Dec (2027 rules, Jan-Oct 2026, hourly, follow, eta 0.87, wear 3.88, standby 6.5 W, SOC-adjusted):
+| limits | oracle load | 7-day median | + temperature (oracle temp) |
+|---|---|---|---|
+| 1500/1000 W | EUR 192.9 | EUR 174.2 | EUR 173.3 |
+| 2500/2500 W | EUR 202.4 | EUR 173.0 | EUR 172.7 |
+The forecast gap grows from EUR 19 to 29 when the power cap stops binding (maintainer's point: the
+load shape decides which quarters are worth most), and with today's forecast 2500 W gains nothing.
+The gap sits in Mar-Sep (EUR 2-5/month; Jan-Feb <= EUR 0.6): PV, not heating. Temperature adds
+nothing at either cap. Priority: variants (a) and (c) first. Hourly data cannot show quarter shape;
+heat-pump cycles are not predictable from history per quarter, only once the heat pump is scheduled.
+
+Proposal (later, maintainer 20 Dec 2026: heat-pump control will be a separate plugin): an interface,
+not a joint optimiser. Powerplanner publishes per quarter the marginal cost of one extra kWh of load
+(import price where the battery will not cover it, else the stored value / eta_d) next to price and
+planned battery power; the heat-pump plugin publishes its planned power per quarter (forecast list
+attribute); Powerplanner then plans on base load (measured load minus heat-pump power, sensor
+needed, unverified for the Ecoforest) + that plan. One-way first (heat pump plans, battery follows,
+each quarter) with a replan threshold so the two do not chase each other. Group/fuse limit (own
+circuit) is still out of scope.
 
 TODO (later, maintainer 20 Dec 2026): support and integration tests for other battery systems (builds on
 the generic `BatteryController` TODO above: presets per brand, HA tests per preset with fake entities).
