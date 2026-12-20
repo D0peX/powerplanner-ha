@@ -156,14 +156,69 @@ def test_inventory_books_energy_on_the_day_it_is_used():
     assert d_sat["inventory_quarters"] == 1
 
 
-def test_inventory_restarts_on_unknown_soc_and_survives_storage():
+def test_inventory_keeps_the_pool_through_unknown_soc_and_survives_storage():
     log = ShadowLog()
     log.close_quarter(10.0, 5.0, soc_end_kwh=2.0)
     log.open_quarter(T0, "IDLE", 0, 0.30, soc_kwh=2.0)
     log.close_quarter(10.0, 5.0, soc_end_kwh=1.99)  # standby drain: 0.01 kWh expensed
     assert log.entries[0].cogs_eur == pytest.approx(0.01 * 0.30 / 0.93, abs=1e-5)
+    assert log.entries[0].charge_cost_eur == 0.0  # new install: stored energy not credited
     again = ShadowLog(entries=log.to_list(), counters=log.counters_state())
     assert again.inventory.energy_kwh == 1.99
+    pool = log.inventory.pool_eur
     log.open_quarter(T0 + Q, "IDLE", 0, 0.30, soc_kwh=None)
     log.close_quarter(10.0, 5.0, soc_end_kwh=1.98)
-    assert log.entries[1].cogs_eur is None and log.inventory.pool_eur is None
+    assert log.entries[1].cogs_eur is None and log.inventory.pool_eur == pool  # kept, not revalued
+
+
+def test_upgrade_credits_energy_already_paid_on_the_cash_basis():
+    """13-14 Dec 2026: charged at 26 ct before the update, the pool started after it at ~32 ct and
+    the energy was expensed again on the 14th (EUR -0.70 in total)."""
+    eta_c = 0.93
+    log = ShadowLog()
+    log.close_quarter(10.0, 5.0, 1000.0, 200.0)  # old version: no SOC passed, cash basis only
+    log.open_quarter(T0, "CHARGE_GRID", -8000, 0.26, price_exp=0.26, soc_kwh=0.7)
+    log.close_quarter(12.0, 5.0, 1002.0, 200.0)
+    log.open_quarter(T0 + Q, "IDLE", 0, 0.32, price_exp=0.32, soc_kwh=0.7 + 2.0 * eta_c)
+    soc = 0.7 + 2.0 * eta_c
+    log.close_quarter(12.0, 5.0, 1002.0, 200.0, soc_end_kwh=soc, eta_c=eta_c)  # first booked quarter
+    log.open_quarter(T0 + 2 * Q, "DISCHARGE", 7000, 0.43, price_exp=0.43, soc_kwh=soc)
+    log.close_quarter(12.0, 6.86, 1002.0, 200.0, soc_end_kwh=soc - 1.86 / eta_c, eta_c=eta_c)
+    first = log.entries[1]
+    assert first.charge_cost_eur == pytest.approx(soc * 0.32 / eta_c)  # credited at the anchor
+    d = day_summary(log.entries, T0, T0 + timedelta(days=1), 0.0)
+    # What is left in the battery (0.7 kWh) is an asset at cost; nothing is counted twice.
+    left = log.inventory.pool_eur
+    assert d["saving_eur"] == pytest.approx(d["cash_saving_eur"] + left, abs=1e-3)
+
+
+def test_energy_lost_while_untracked_is_written_off_gain_is_not_credited():
+    log = ShadowLog()
+    log.close_quarter(10.0, 5.0, soc_end_kwh=3.0)
+    log.open_quarter(T0, "IDLE", 0, 0.30, soc_kwh=3.0)
+    log.close_quarter(10.0, 5.0, soc_end_kwh=3.0)
+    pool = log.inventory.pool_eur
+    log.open_quarter(T0 + Q, "IDLE", 0, 0.40, soc_kwh=2.0)  # 1 kWh left while not tracked
+    log.close_quarter(10.0, 5.0, soc_end_kwh=2.0)
+    assert log.entries[1].cogs_eur == pytest.approx(pool / 3.0, abs=1e-5)
+    assert log.inventory.pool_eur == pytest.approx(pool * 2.0 / 3.0)  # average cost kept
+    log.open_quarter(T0 + 2 * Q, "IDLE", 0, 0.40, soc_kwh=3.0)  # 1 kWh appeared
+    log.close_quarter(10.0, 5.0, soc_end_kwh=3.0)
+    assert log.entries[2].charge_cost_eur == 0.0 and log.entries[2].cogs_eur == 0.0
+    assert log.inventory.pool_eur == pytest.approx(pool * 2.0 / 3.0 + 0.40 / 0.93)
+
+
+def test_booked_sum_equals_the_pool():
+    """Invariant: sum(charged - left) over booked quarters = pool (nothing twice, nothing lost)."""
+    log = ShadowLog()
+    log.close_quarter(10.0, 5.0, 1000.0, 200.0, soc_end_kwh=1.0)
+    soc, c, d, imp = 1.0, 10.0, 5.0, 1000.0
+    steps = [(0.5, 0.0, 0.25), (0.0, 0.3, 0.40), (None, 0.0, 0.30), (0.4, 0.0, 0.28), (0.0, 0.6, 0.45)]
+    for i, (ch, dis, price) in enumerate(steps):
+        log.open_quarter(T0 + i * Q, "IDLE", 0, price, price_exp=price, soc_kwh=None if ch is None else soc)
+        ch = ch or 0.0
+        soc = soc + ch * 0.93 - dis / 0.93 - 0.002
+        c, d, imp = c + ch, d + dis, imp + ch + 0.1
+        log.close_quarter(c, d, imp, 200.0, soc_end_kwh=soc)
+    booked = sum(e.charge_cost_eur - e.cogs_eur for e in log.entries if e.cogs_eur is not None)
+    assert booked == pytest.approx(log.inventory.pool_eur - 1.0 * 0.25 / 0.93, abs=1e-4)

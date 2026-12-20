@@ -218,7 +218,8 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
                        "battery_w": round(batt), "net_load_w": round(p1 + batt), "soc_kwh": round(soc, 3),
                        "limit_kwh": None if d.limit_kwh is None else round(d.limit_kwh, 2),
                        "dispatch": d.mode.value, "window": None if w is None else w.to_dict(),
-                       "surplus": (d.note or None) if self._sun_up() else None}
+                       # Only while there is a surplus now (net load < 0), not just because the sun is up.
+                       "surplus": (d.note or None) if self._sun_up() and p1 + batt < 0 else None}
         changed = new != self.setpoint
         if changed:
             self.setpoint = new

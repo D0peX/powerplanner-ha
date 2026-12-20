@@ -55,26 +55,48 @@ class Inventory:
     energy_kwh: Optional[float] = None
 
     def book(self, charged_kwh: float, charge_price: float, soc_start_kwh: Optional[float],
-             soc_end_kwh: Optional[float], eta_c: float) -> Tuple[Optional[float], Optional[float]]:
+             soc_end_kwh: Optional[float], eta_c: float,
+             credit_anchor: bool = False) -> Tuple[Optional[float], Optional[float]]:
         """One quarter: (cost of the energy charged, cost of the stored energy that left), EUR.
 
-        Unknown SOC: nothing booked and the pool restarts later. The first quarter (or after a jump)
-        values what is already stored as if charged now (charge price / eta_c per stored kWh).
+        Invariant: the sum of (charged - left) over all booked quarters equals the pool, so the
+        inventory view never counts a cost twice or loses one.
+
+        - First quarter (no pool yet): what is already stored is valued as if charged now
+          (charge price / eta_c per stored kWh). `credit_anchor`: that energy was bought in quarters
+          already counted on the cash basis (upgrade from a version without inventory), so its value
+          is booked as charged now, else it would be expensed a second time when used (found live
+          13-14 Dec 2026: EUR 0.70). Without earlier records (new install) it is not credited: its
+          cost was never counted, so expensing it when used is the only place it shows.
+        - Unknown SOC: nothing booked, the pool is kept.
+        - Stored energy differs from the pool's by more than REANCHOR_KWH at the start of a quarter
+          (energy moved while untracked): a loss is written off at the average cost, a gain is added
+          at the current price without credit (its charging was not counted either).
         """
         if soc_start_kwh is None or soc_end_kwh is None:
-            self.pool_eur = self.energy_kwh = None
             return None, None
-        if (self.pool_eur is None or self.energy_kwh is None
-                or abs(self.energy_kwh - soc_start_kwh) > REANCHOR_KWH):
-            self.pool_eur = max(soc_start_kwh, 0.0) * charge_price / eta_c  # as if charged now
+        soc0 = max(soc_start_kwh, 0.0)
         added = charged_kwh * charge_price
-        e_in = max(soc_start_kwh, 0.0) + charged_kwh * eta_c
-        cost_per_kwh = (self.pool_eur + added) / e_in if e_in > 1e-6 else charge_price
+        written_off = 0.0
+        if self.pool_eur is None or self.energy_kwh is None:
+            self.pool_eur = soc0 * charge_price / eta_c  # as if charged now
+            if credit_anchor:
+                added += self.pool_eur
+        elif abs(self.energy_kwh - soc0) > REANCHOR_KWH:
+            avg = self.pool_eur / self.energy_kwh if self.energy_kwh > 1e-6 else charge_price / eta_c
+            if soc0 < self.energy_kwh:
+                written_off = (self.energy_kwh - soc0) * avg
+                self.pool_eur = soc0 * avg
+            else:
+                self.pool_eur += (soc0 - self.energy_kwh) * charge_price / eta_c
+        e_in = soc0 + charged_kwh * eta_c
+        charged_cost = charged_kwh * charge_price
+        cost_per_kwh = (self.pool_eur + charged_cost) / e_in if e_in > 1e-6 else charge_price
         used = max(e_in - soc_end_kwh, 0.0)
         cogs = cost_per_kwh * used
-        self.pool_eur = self.pool_eur + added - cogs
+        self.pool_eur = self.pool_eur + charged_cost - cogs
         self.energy_kwh = soc_end_kwh
-        return added, cogs
+        return added, cogs + written_off
 
     def to_dict(self) -> dict:
         return {"pool_eur": self.pool_eur, "energy_kwh": self.energy_kwh}

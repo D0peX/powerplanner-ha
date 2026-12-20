@@ -818,6 +818,49 @@ stock follows the measured SOC and restarts (valued as if charged now) after unk
 held only the evening, because the sensor appeared at 16:20 after the night's charging (real day:
 EUR 0.03); idle days show about -EUR 0.06 = the battery's own 7 W standby.
 
+v0.5.4 (20 Dec 2026), review of 13-20 Dec live data:
+- Behaviour correct: active control stable (RS485 never dropped, 0 read-back mismatches, no sensor
+  dropouts), no lost quarters over 3 HA restarts. Idle on 15, 16, 18-20 Dec is right: the day's
+  spread never beat cheapest / 0.87 + wear 3.9 + margin 3 ct (e.g. 18 Dec 29.5 -> 35.9 ct, needed 40.8).
+- **Inventory upgrade bug fixed:** v0.5.3 started the pool mid-day 13 Dec with the energy already stored
+  (charged at 26 ct, paid on the cash basis) valued at the then price (~32 ct) and expensed it again on
+  14 Dec: EUR -0.70 in the total (stored days not corrected). Now: the anchor is credited when earlier
+  quarters were measured (upgrade), not on a new install; unknown SOC keeps the pool; a jump > 0.5 kWh
+  writes a loss off at average cost, a gain is added uncredited. Invariant test: booked sum = pool.
+- BMS SOC recalibration seen: 17 Dec 03:38 SOC 77.7 -> 100 % while charging; counters and SOC had
+  agreed before, so the BMS under-reported ~1.1 kWh and "12 % floor" was not empty. Explains the 246 %
+  hindsight score that day. The planner cannot see this drift; the BMS only fixes it at full charge.
+- Holding a charge for a day costs ~7 %: 2.23 kWh in on 13 Dec, 1.61 out on 14 Dec (eta 0.87 + 30 h at 6.5 W).
+- PV-surplus note is conditional ("If there is PV surplus, it is ..."); the setpoint `surplus` attribute only
+  while the net load is negative (it showed "is exported" at 2.1 kW import).
+- Modbus log: ~1500 "transaction_id mismatch" per 2 h on Marstek registers after a restart, harmless so
+  far (no dropouts, no mismatches); the Ecoforest heat pump (unit 17) may share the gateway (unverified).
+
+TODO (agreed 20 Dec 2026): **load/PV forecast quality (known gap 1).** Measured first (21 days, rolling
+7-day profile vs measured hourly net load, Nov-Dec 2026): bias +0.075 kWh/h (over, not under), MAE
+0.57 kWh/h of ~1.5 (heat-pump noise); hourly mean instead of median is not better (+0.11, 0.56); only 9
+export hours in a month, so the double PV subtraction is ~1.2 kWh/day in winter and matters mostly in
+spring/summer. Upper bound of the whole item: backtest forecast vs oracle load ~EUR 20 per 10 months
+(2027 rules, follow + absorb). Steps, each measured before the next:
+1. Log the forecast with the plan: per quarter the forecast net load and PV share at plan time in the
+   shadow log; `sensor.powerplanner_history` gets `forecast_load_w`, a forecast-error attribute (bias,
+   MAE per hour band, last 7 days). Gives live evidence and a dashboard line forecast vs measured.
+2. `tools/forecast_eval.py`: rolling evaluation on Jan-Nov 2026 hourly + Dec data: bias/MAE per hour,
+   sunny vs dull days, and money via `core.simulate` per variant (2026 and 2027 rules).
+3. Variants: (a) no double PV: profile on estimated load = net + PV estimate of those past days (the
+   recorded forecast totals spread the same way), no clipping at 0, plan net = profile - PV forecast;
+   (b) median / mean / trimmed mean, 7 vs 14 days, weekday vs weekend; (c) PV calibration factor from
+   export hours (lower bound of real PV); (d) the existing temperature fit (expected ~EUR 0).
+4. Load P50/P90 from the residual quantiles per hour; published (sensors, dashboard band), P90 only for a
+   morning-coverage check, the DP keeps planning on P50.
+5. Acceptance: a variant ships only if it gains >= EUR 3 per 10 months in the backtest (2027 rules) or
+   lowers bias without losing money; otherwise documented and dropped.
+6. HA wiring, core + HA tests, docs. Afterwards: README update with new example charts that show the
+   forecast (maintainer's request).
+
+TODO (later, maintainer 20 Dec 2026): support and integration tests for other battery systems (builds on
+the generic `BatteryController` TODO above: presets per brand, HA tests per preset with fake entities).
+
 Known gaps (next steps):
 - Load profile is net load (PV of past days included), PV forecast is subtracted again:
   underestimates daytime load on sunny days. Planned discharge shows ~922 W instead of 1000 W

@@ -181,12 +181,12 @@ def dispatch_for(plan: Plan, wins: Sequence[Window], index: int, battery: Batter
             if iv.p_exp < worth:
                 neg_ahead = any(i.p_exp < 0 for i in intervals if i.start > q.start)
                 ceiling = q.soc_end_kwh if neg_ahead else battery.e_max
-                note = f"PV surplus is stored: export {iv.p_exp * 100:.1f} ct < {calc}"
+                note = f"If there is PV surplus, it is stored: export {iv.p_exp * 100:.1f} ct < {calc}"
                 if neg_ahead:
                     note += f", only up to {ceiling:.2f} kWh (negative export prices ahead)"
                 return Dispatch(Mode.IDLE, True, -battery.max_charge_w, ceiling, note=note)
             return Dispatch(Mode.IDLE, False, 0.0, None,
-                            note=f"PV surplus is exported: export {iv.p_exp * 100:.1f} ct >= {calc}")
+                            note=f"If there is PV surplus, it is exported: export {iv.p_exp * 100:.1f} ct >= {calc}")
     return Dispatch(Mode.IDLE, False, 0.0, None)
 
 

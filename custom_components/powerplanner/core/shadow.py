@@ -136,8 +136,11 @@ class ShadowLog:
             p_exp = e.price_exp if e.price_exp is not None else e.price_imp
             surplus = (e.grid_import_kwh is not None and e.grid_export_kwh is not None and
                        e.grid_import_kwh - e.grid_export_kwh + e.actual_discharge_kwh - e.actual_charge_kwh < 0)
+            # Earlier quarters with measured counters were counted on the cash basis: the energy
+            # already stored when the pool starts was paid there (upgrade to inventory accounting).
+            credit = any(x.actual_charge_kwh is not None for x in self.entries[:-1])
             added, cogs = self.inventory.book(e.actual_charge_kwh, p_exp if surplus else e.price_imp,
-                                              e.soc_kwh, soc_end_kwh, eta_c)
+                                              e.soc_kwh, soc_end_kwh, eta_c, credit_anchor=credit)
             e.charge_cost_eur = None if added is None else round(added, 5)
             e.cogs_eur = None if cogs is None else round(cogs, 5)
         self._counters = (charge_total, discharge_total)
