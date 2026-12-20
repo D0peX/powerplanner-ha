@@ -28,7 +28,9 @@ the time.
 
 - `quarters`: one row per quarter: `start`, `mode`, `power_w` (+ = discharge, - = charge),
   `soc_end_kwh`, `grid_kwh`, `price_ct` (import, all-in), `export_ct`, `net_load_kwh`
-  (forecast, load minus PV), `value_ct` (what one stored kWh is worth after this quarter),
+  (forecast, load minus PV), `net_load_p10_kwh` / `net_load_p90_kwh` (band: low and high load
+  hour of the same 7-day window, minus PV P50 resp. PV P90; shown only, the planner plans on the
+  middle value), `value_ct` (what one stored kWh is worth after this quarter),
   `reason`, `margin_ct`.
 - `segments`: consecutive quarters with the same mode and reason merged into blocks: `start`,
   `end`, `mode`, `reason`, `explanation`, `quarters`, `battery_kwh` (+ = discharged),

@@ -53,12 +53,31 @@ class LoadProfile:
     kwh_per_hour: Mapping[int, float]
     days: int
     weekend: Optional[Mapping[int, float]] = None
+    low: Optional[Mapping[int, float]] = None   # P10 per hour of the same window (band, not a forecast)
+    high: Optional[Mapping[int, float]] = None  # P90 per hour: a high-load hour, exceeded 1 day in 10
 
     def quarter_kwh(self, ts: datetime, tz: ZoneInfo, fallback_kwh: float) -> float:
         loc = ts.astimezone(tz)
         table = self.weekend if self.weekend is not None and loc.weekday() >= 5 else self.kwh_per_hour
         h = table.get(loc.hour)
         return fallback_kwh if h is None else h / 4
+
+    def band_kwh(self, ts: datetime, tz: ZoneInfo) -> Optional[Tuple[float, float]]:
+        """(P10, P90) load for the quarter at `ts`, or None without a band."""
+        if self.low is None or self.high is None:
+            return None
+        h = ts.astimezone(tz).hour
+        return self.low[h] / 4, self.high[h] / 4
+
+
+def _quantile(values: List[float], q: float) -> float:
+    """Linear-interpolation quantile (as numpy's default); small samples give a wide band."""
+    v = sorted(values)
+    if len(v) == 1:
+        return v[0]
+    x = q * (len(v) - 1)
+    i = int(x)
+    return v[i] if i + 1 >= len(v) else v[i] + (v[i + 1] - v[i]) * (x - i)
 
 
 def _stat(values: List[float], stat: str) -> float:
@@ -101,10 +120,13 @@ def build_load_profile(hourly: Sequence[Point], tz: ZoneInfo, min_days: int = 2,
     if any(len(v) < min_days for v in by_hour.values()):
         return None
     base = {h: _stat(v, method.stat) for h, v in by_hour.items()}
+    low = {h: _quantile(v, 0.1) for h, v in by_hour.items()}
+    high = {h: _quantile(v, 0.9) for h, v in by_hour.items()}
     if not method.daytype or any(len(v) < min_days for g in by_type.values() for v in g.values()):
-        return LoadProfile(base, len(days))
+        return LoadProfile(base, len(days), low=low, high=high)
     return LoadProfile({h: _stat(v, method.stat) for h, v in by_type[False].items()}, len(days),
-                       weekend={h: _stat(v, method.stat) for h, v in by_type[True].items()})
+                       weekend={h: _stat(v, method.stat) for h, v in by_type[True].items()},
+                       low=low, high=high)
 
 
 def export_prices(p_imp: Sequence[Point], tariff: Optional[TariffProfile], mode: str) -> List[float]:
@@ -125,14 +147,25 @@ def export_prices(p_imp: Sequence[Point], tariff: Optional[TariffProfile], mode:
 
 def build_intervals(p_imp: Sequence[Point], p_exp: Sequence[float], tz: ZoneInfo,
                     profile: Optional[LoadProfile], fallback_load_kwh: float,
-                    pv_kwh: Optional[Mapping[datetime, float]] = None) -> List[Interval]:
-    """Planner intervals; quarters are keyed by UTC start."""
+                    pv_kwh: Optional[Mapping[datetime, float]] = None,
+                    pv_p90_fraction: Optional[float] = None) -> List[Interval]:
+    """Planner intervals; quarters are keyed by UTC start.
+
+    With a profile band, each interval gets a net-load band: P10 = low load - PV P50,
+    P90 = high load - PV P90 (PV P90 = P50 x pv_p90_fraction, the conservative PV case).
+    """
     pv_kwh = pv_kwh or {}
     out = []
     for (t, pi), pe in zip(p_imp, p_exp):
         t = t.astimezone(timezone.utc)
         load = profile.quarter_kwh(t, tz, fallback_load_kwh) if profile else fallback_load_kwh
-        out.append(Interval(t, pi, pe, load_kwh=max(load, 0.0), pv_kwh=max(pv_kwh.get(t, 0.0), 0.0)))
+        pv = max(pv_kwh.get(t, 0.0), 0.0)
+        band = profile.band_kwh(t, tz) if profile else None
+        lo = hi = None
+        if band is not None:
+            frac = 1.0 if pv_p90_fraction is None else pv_p90_fraction
+            lo, hi = round(band[0] - pv, 4), round(band[1] - pv * frac, 4)
+        out.append(Interval(t, pi, pe, load_kwh=max(load, 0.0), pv_kwh=pv, net_p10_kwh=lo, net_p90_kwh=hi))
     return out
 
 

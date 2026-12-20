@@ -844,7 +844,8 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         mode = self.cfg[CONF_TARIFF_MODE]
         p_exp = export_prices(prices, self.tariff, "tariff" if mode.startswith("nl_") else mode)
         fallback_kwh = float(self.cfg[CONF_FALLBACK_LOAD_W]) / 1000 * 0.25
-        intervals = build_intervals(prices, p_exp, self.tz, self._profile, fallback_kwh, pv)
+        intervals = build_intervals(prices, p_exp, self.tz, self._profile, fallback_kwh, pv,
+                                    float(self.cfg[CONF_PV_P90_FRACTION]))
         state.load_source = (f"net-load profile, median of {self._profile.days} days"
                              if self._profile else f"fallback {self.cfg[CONF_FALLBACK_LOAD_W]:.0f} W (no history)")
 

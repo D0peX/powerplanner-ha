@@ -35,6 +35,9 @@ class Interval:
     p_exp: float
     load_kwh: float = 0.0
     pv_kwh: float = 0.0
+    # Uncertainty band of the net load (load - PV), shown only; the DP plans on P50 (CLAUDE.md 5).
+    net_p10_kwh: Optional[float] = None
+    net_p90_kwh: Optional[float] = None
 
     def __post_init__(self) -> None:
         if self.start.tzinfo is None:

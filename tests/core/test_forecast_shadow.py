@@ -109,3 +109,17 @@ def test_profile_variants():
     sat = datetime(2026, 6, 13, 10, tzinfo=UTC)  # Saturday
     assert split.weekend is not None and split.quarter_kwh(sat, AMS, 0.0) == split.weekend[12] / 4
     assert ProfileMethod("trim", 14, clip=False).name == "trim14-signed"
+
+
+def test_net_load_band_from_the_profile_window():
+    """Step 4: P10/P90 of the same window around the P50 profile; PV P90 (low PV) widens the high side."""
+    t = datetime(2026, 12, 1, 0, tzinfo=UTC)
+    hourly = [(t + timedelta(hours=i), 1.0 + (i // 24) * 0.1) for i in range(24 * 7)]  # 1.0 .. 1.6
+    prof = build_load_profile(hourly, AMS)
+    assert prof.low[5] == pytest.approx(1.06) and prof.high[5] == pytest.approx(1.54)
+    q = datetime(2026, 12, 8, 11, tzinfo=UTC)
+    iv = build_intervals([(q, 0.3)], [0.3], AMS, prof, 0.25, {q: 0.2}, pv_p90_fraction=0.3)[0]
+    assert iv.load_kwh == pytest.approx(0.325)  # median 1.3 / 4
+    assert iv.net_p10_kwh == pytest.approx(1.06 / 4 - 0.2)
+    assert iv.net_p90_kwh == pytest.approx(1.54 / 4 - 0.06)
+    assert iv.net_p10_kwh < iv.net_kwh < iv.net_p90_kwh

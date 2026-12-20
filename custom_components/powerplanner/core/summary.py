@@ -56,6 +56,8 @@ def quarter_rows(plan: Plan, intervals: Sequence[Interval]) -> List[dict]:
             "price_ct": None if iv is None else _ct(iv.p_imp),
             "export_ct": None if iv is None else _ct(iv.p_exp),
             "net_load_kwh": None if iv is None else round(iv.load_kwh - iv.pv_kwh, 3),
+            "net_load_p10_kwh": None if iv is None or iv.net_p10_kwh is None else round(iv.net_p10_kwh, 3),
+            "net_load_p90_kwh": None if iv is None or iv.net_p90_kwh is None else round(iv.net_p90_kwh, 3),
             "value_ct": _ct(q.stored_value_eur_per_kwh),
             "reason": q.reason,
             "margin_ct": None if q.margin_eur_per_kwh is None else _ct(q.margin_eur_per_kwh),
