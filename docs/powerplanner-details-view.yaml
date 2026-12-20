@@ -105,3 +105,18 @@ sections:
           Stored value is what it is worth from now on; decisions use that.
           {% if state_attr('sensor.powerplanner_horizon_end', 'partial_horizon') %}
           Tomorrow's prices are not published yet (they come at 15:00), so the horizon is partial.{% endif %}
+      - type: heading
+        heading: Load forecast
+      - type: markdown
+        grid_options: {columns: full}
+        content: |
+          {% set e = state_attr('sensor.powerplanner_history', 'forecast_error') %}
+          {% if not e %}No forecast logged yet (needs a version that logs it and a few closed quarters).{% else %}
+          Net load the planner assumed vs what the meter measured, last 7 days. + = forecast too high.
+
+          | Part of day | Bias kWh/h | Mean error kWh/h | Quarters |
+          |---|---|---|---|
+          {%- for b in ['all'] + e.bands %}{% if e[b] is defined %}
+          | {{ b }} | {{ '%+.2f' | format(e[b].bias_kwh_h) }} | {{ '%.2f' | format(e[b].mae_kwh_h) }} | {{ e[b].quarters }} |
+          {%- endif %}{% endfor %}
+          {% endif %}

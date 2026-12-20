@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 
 from .dispatch import dispatch_for, execute_fixed, execute_quarter, windows
 from .economics import StoredCostTracker
-from .forecast import build_load_profile
+from .forecast import ProfileMethod, build_load_profile
 from .models import QUARTER, BatterySpec, Interval, PlannerConfig
 from .planner import plan
 from .temperature import fit_degree_days, hdd
@@ -86,9 +86,10 @@ class Forecaster:
     """Live-like net-load forecast: median per local hour over the previous `days` days."""
 
     def __init__(self, rows: List[Row], days: int = 7, temp: Optional[dict] = None,
-                 tz: ZoneInfo = DEFAULT_TZ):
+                 tz: ZoneInfo = DEFAULT_TZ, method: Optional[ProfileMethod] = None):
         self.hourly = hourly_net_load(rows)
-        self.days = days
+        self.method = method or ProfileMethod(days=days)
+        self.days = self.method.days
         self.tz = tz
         self.fallback = sum(r.net_load for r in rows) / len(rows)
         self._key = None
@@ -106,7 +107,8 @@ class Forecaster:
         if key != self._key:
             lo = now - timedelta(days=self.days)
             self._profile = build_load_profile(
-                [(t, v) for t, v in self.hourly if lo <= t < now - timedelta(hours=1)], self.tz)
+                [(t, v) for t, v in self.hourly if lo <= t < now - timedelta(hours=1)], self.tz,
+                method=self.method)
             self._key = key
             if self.temp:
                 self._refit(now)
@@ -134,14 +136,16 @@ class Forecaster:
         if self._fit is not None and t_h is not None:
             n += self._fit.hourly_correction_kwh(hdd(t_h), self._hdd_ref) / 4
             self.corrected += 1
-        return Interval(r.ts, r.p_imp, r.p_exp, load_kwh=max(n, 0.0), pv_kwh=0.0)
+        # Unclipped profiles can forecast a surplus (typical PV of the past days): give it as PV.
+        return Interval(r.ts, r.p_imp, r.p_exp, load_kwh=max(n, 0.0), pv_kwh=max(-n, 0.0))
 
 
 def run(rows: List[Row], bat: BatterySpec, cfg: PlannerConfig, start_soc: Optional[float],
         publish_hour: int, replan_every: int = 1, load: str = "oracle", execution: str = "fixed",
         tol: float = 0.01, temp: Optional[dict] = None, standby_w: float = 0.0,
         tz: ZoneInfo = DEFAULT_TZ, keep_log: bool = False,
-        progress: Optional[Callable[[int, int], None]] = None) -> dict:
+        progress: Optional[Callable[[int, int], None]] = None,
+        method: Optional[ProfileMethod] = None) -> dict:
     """Simulate `bat` over `rows` and return totals (EUR, kWh) for no battery, recorded, simulated.
 
     load: oracle (perfect net-load foresight) | forecast (7-day median per hour, like live).
@@ -160,7 +164,7 @@ def run(rows: List[Row], bat: BatterySpec, cfg: PlannerConfig, start_soc: Option
     group = "day" if (rows[-1].ts - rows[0].ts).days <= 62 else "month"
     daily: dict = defaultdict(lambda: [0.0, 0.0, 0.0])  # baseline, recorded, simulated (incl. wear)
     tracker = StoredCostTracker.with_initial(bat.eta_rt, soc - bat.e_min, sum(r.p_imp for r in rows) / len(rows))
-    fc = Forecaster(rows, temp=temp, tz=tz) if load == "forecast" else None
+    fc = Forecaster(rows, temp=temp, tz=tz, method=method) if load == "forecast" else None
     sim_cost = sim_wear = sim_dis = sim_ch = 0.0
     batt_to_grid = grid_to_batt_unplanned = 0.0
     exp_total = exp_in_dis_win = exp_in_dis_win_val = 0.0  # surplus exported, and inside a discharge window

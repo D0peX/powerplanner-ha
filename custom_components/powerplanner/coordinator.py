@@ -908,13 +908,16 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
                                       eta_c=self.spec.eta_c if self.spec else 0.93)
             price = self._prices_at(q)
             cur, d = state.current, state.dispatch
+            iv = next((i for i in state.intervals if i.start == q), None)
             self.shadow.open_quarter(
                 q, state.mode, state.power_w, price if price is not None else 0.0,
                 reason=state.reason, dp_power_w=None if cur is None else cur.power_w,
-                price_exp=next((i.p_exp for i in state.intervals if i.start == q), None),
+                price_exp=None if iv is None else iv.p_exp,
                 value_eur=None if cur is None else cur.stored_value_eur_per_kwh,
                 soc_kwh=state.soc_kwh,
-                window=None if d is None or d.window is None else d.window.kind)
+                window=None if d is None or d.window is None else d.window.kind,
+                forecast_load_kwh=None if iv is None else iv.load_kwh,
+                forecast_pv_kwh=None if iv is None else iv.pv_kwh)
         state.shadow_summary = self.shadow.summary()
         if self.missing:
             state.warnings.append(self.missing_text())

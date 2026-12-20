@@ -42,8 +42,13 @@ the time.
   `value_ct`, `soc_kwh` (at quarter start), `battery_w` (measured average AC power from the
   battery's lifetime counters, + = discharge; empty while the quarter runs), `grid_w`
   (measured average grid power from the meter, + = import), `load_w` (net load = grid +
-  battery).
+  battery, from the meter registers when known), `forecast_load_w` (the net load the planner
+  assumed for that quarter when it started; empty for quarters logged before v0.5.5).
 - `segments`: runs with the same mode and reason, with `planned_kwh` and `actual_kwh`.
+- `forecast_error`: forecast vs measured net load over the whole 7-day log, overall and per part
+  of the local day (`bias_kwh_h`, + = forecast too high; `mae_kwh_h`; `quarters`). The details view
+  shows it as a table; the battery chart shows `forecast_load_w` as a dotted line next to the
+  measured net load.
 
 The overview's charts join both: 12 h back to 24 h ahead, past left of "now", plan right of it.
 In the battery chart one column series shows measured power in the past and planned power in

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from .savings import Inventory
 
@@ -38,6 +38,8 @@ class ShadowEntry:
     grid_export_kwh: Optional[float] = None  # meter export register delta over the quarter
     charge_cost_eur: Optional[float] = None  # inventory: what the energy charged cost (core/savings.py)
     cogs_eur: Optional[float] = None         # inventory: cost of the stored energy that left
+    forecast_load_kwh: Optional[float] = None  # planner input at plan time: load (profile) ...
+    forecast_pv_kwh: Optional[float] = None    # ... and PV forecast; net forecast = load - pv
 
     @property
     def planned_kwh(self) -> float:
@@ -55,6 +57,29 @@ class ShadowEntry:
         if self.actual_charge_kwh is None or self.actual_discharge_kwh is None:
             return None
         return self.actual_discharge_kwh - self.actual_charge_kwh
+
+
+FORECAST_BANDS = [("night 0-6", 0, 6), ("morning 6-10", 6, 10), ("day 10-16", 10, 16),
+                  ("evening 16-22", 16, 22), ("late 22-24", 22, 24)]
+
+
+def _forecast_net_w(e: ShadowEntry) -> Optional[float]:
+    if e.forecast_load_kwh is None:
+        return None
+    return round((e.forecast_load_kwh - (e.forecast_pv_kwh or 0.0)) * 4000)
+
+
+def _measured_net_w(e: ShadowEntry, bw: Optional[float], gw: Optional[float]) -> Optional[float]:
+    """Measured net load (load - PV) in W: registers + battery counters, else P1 samples + battery."""
+    if e.actual_net_kwh is None:
+        return None
+    if e.grid_import_kwh is not None and e.grid_export_kwh is not None:
+        return round((e.grid_import_kwh - e.grid_export_kwh + e.actual_net_kwh) * 4000)
+    if gw is None and e.grid_kwh is not None and e.grid_s >= QUARTER_S / 2:
+        gw = round(e.grid_kwh / e.grid_s * 3.6e6)
+    if bw is None:
+        bw = round(e.actual_net_kwh / 0.25 * 1000)
+    return None if gw is None else gw + bw
 
 
 class ShadowLog:
@@ -81,7 +106,9 @@ class ShadowLog:
     def open_quarter(self, start: datetime, mode: str, power_w: float, price_imp: float, *,
                      reason: Optional[str] = None, dp_power_w: Optional[float] = None,
                      price_exp: Optional[float] = None, value_eur: Optional[float] = None,
-                     soc_kwh: Optional[float] = None, window: Optional[str] = None) -> None:
+                     soc_kwh: Optional[float] = None, window: Optional[str] = None,
+                     forecast_load_kwh: Optional[float] = None,
+                     forecast_pv_kwh: Optional[float] = None) -> None:
         iso = start.isoformat()
         if self.entries and self.entries[-1].start == iso:
             return
@@ -89,7 +116,9 @@ class ShadowLog:
         self.entries.append(ShadowEntry(iso, mode, round(power_w, 1), round(price_imp, 5),
                                         reason=reason, dp_power_w=r(dp_power_w, 1),
                                         price_exp=r(price_exp, 5), value_eur=r(value_eur, 5),
-                                        soc_kwh=r(soc_kwh, 3), window=window))
+                                        soc_kwh=r(soc_kwh, 3), window=window,
+                                        forecast_load_kwh=r(forecast_load_kwh, 4),
+                                        forecast_pv_kwh=r(forecast_pv_kwh, 4)))
         del self.entries[:-self.max_entries]
 
     def add_grid_sample(self, t: datetime, p1_w: float) -> None:
@@ -163,7 +192,9 @@ class ShadowLog:
 
         battery_w: measured average AC power (+ discharge) from the counters, None while open.
         grid_w: measured average grid power (+ import), None if under half the quarter sampled.
-        load_w: household net load (load - PV) = grid_w + battery_w.
+        load_w: household net load (load - PV) = grid_w + battery_w; from the meter registers when
+            they are known (exact), else from the P1 samples.
+        forecast_load_w: the net load the planner assumed for this quarter when it started.
         """
         out = []
         for e in self.entries:
@@ -183,8 +214,33 @@ class ShadowLog:
                 "dispatch_w": e.planned_power_w, "price_ct": ct(e.price_imp),
                 "export_ct": ct(e.price_exp), "value_ct": ct(e.value_eur), "soc_kwh": e.soc_kwh,
                 "battery_w": bw, "grid_w": gw,
-                "load_w": None if bw is None or gw is None else gw + bw,
+                "load_w": _measured_net_w(e, bw, gw),
+                "forecast_load_w": _forecast_net_w(e),
             })
+        return out
+
+    def forecast_error(self, tz, since: Optional[datetime] = None) -> Optional[dict]:
+        """Forecast vs measured net load over the logged quarters (kWh per hour, + = forecast too high).
+
+        Per part of the local day, so a daytime PV error is not hidden by a good night.
+        """
+        errs: Dict[str, List[float]] = {}
+        for e in self.entries:
+            if since is not None and datetime.fromisoformat(e.start) < since:
+                continue
+            f, y = _forecast_net_w(e), _measured_net_w(e, None, None)
+            if f is None or y is None:
+                continue
+            h = datetime.fromisoformat(e.start).astimezone(tz).hour
+            band = next(n for n, a, b in FORECAST_BANDS if a <= h < b)
+            for k in ("all", band):
+                errs.setdefault(k, []).append((f - y) / 1000)
+        if not errs:
+            return None
+        out = {k: {"bias_kwh_h": round(sum(v) / len(v), 3),
+                   "mae_kwh_h": round(sum(abs(x) for x in v) / len(v), 3), "quarters": len(v)}
+               for k, v in errs.items()}
+        out["bands"] = [n for n, _, _ in FORECAST_BANDS]
         return out
 
     def segments(self, since: datetime) -> List[dict]:

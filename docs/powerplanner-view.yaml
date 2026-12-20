@@ -367,6 +367,20 @@ sections:
               const past = H.filter(q => Date.parse(q.start) < t0);
               return past.map(q => [Date.parse(q.start), q.load_w])
                 .concat(P.map(q => [Date.parse(q.start), q.net_load_kwh == null ? null : Math.round(q.net_load_kwh * 4000)]));
+          - entity: sensor.powerplanner_plan
+            extend_to: false
+            show: {legend_value: false}
+            name: Net load forecast at the time
+            type: line
+            curve: stepline
+            stroke_width: 1
+            stroke_dash: 3
+            color: "#9aa0a6"
+            data_generator: |
+              const H = ((hass.states['sensor.powerplanner_history'] || {}).attributes || {}).quarters || [];
+              const P = entity.attributes.quarters || [];
+              const t0 = P.length ? Date.parse(P[0].start) : Infinity;
+              return H.filter(q => Date.parse(q.start) < t0).map(q => [Date.parse(q.start), q.forecast_load_w ?? null]);
       - type: custom:apexcharts-card
         grid_options: {columns: full}
         graph_span: 36h

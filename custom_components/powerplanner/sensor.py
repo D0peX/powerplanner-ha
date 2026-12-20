@@ -192,7 +192,9 @@ class HistorySensor(CoordinatorEntity[PowerplannerCoordinator], SensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         since = self._since()
         sh = self.coordinator.shadow
-        return {"since": since.isoformat(), "quarters": sh.history(since), "segments": sh.segments(since)}
+        return {"since": since.isoformat(), "quarters": sh.history(since), "segments": sh.segments(since),
+                # Whole log (7 days): forecast vs measured net load per part of the day.
+                "forecast_error": sh.forecast_error(self.coordinator.tz)}
 
 
 class SavingsSensor(CoordinatorEntity[PowerplannerCoordinator], SensorEntity):

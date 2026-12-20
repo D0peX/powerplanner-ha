@@ -73,3 +73,39 @@ def test_agreement_uses_the_plan_not_the_executor_cap():
     log.open_quarter(t0, "DISCHARGE", 1000.0, 0.41, dp_power_w=600.0)  # window cap 1000 W, plan 600 W
     log.close_quarter(100.0, 50.15)
     assert log.summary()["planned_discharge_kwh"] == pytest.approx(0.15)
+
+
+def test_forecast_is_logged_and_compared_with_the_meter():
+    """Step 1 of the forecast plan: the planner's net-load assumption per quarter next to what the
+    meter measured, so forecast errors become visible per part of the day."""
+    t0 = datetime(2026, 12, 20, 13, 0, tzinfo=UTC)  # 14:00 local: "day 10-16"
+    log = ShadowLog()
+    log.close_quarter(10.0, 5.0, 1000.0, 200.0)
+    log.open_quarter(t0, "IDLE", 0, 0.37, forecast_load_kwh=0.10, forecast_pv_kwh=0.15)
+    log.close_quarter(10.0, 5.0, 1000.27, 200.0)  # measured 0.27 kWh import, battery idle
+    log.open_quarter(t0 + timedelta(minutes=15), "IDLE", 0, 0.37)  # no forecast logged (older version)
+    h = log.history(t0)
+    assert h[0]["forecast_load_w"] == -200 and h[0]["load_w"] == 1080  # forecast surplus, real import
+    assert h[1]["forecast_load_w"] is None
+    err = log.forecast_error(AMS)
+    assert err["all"]["quarters"] == 1
+    assert err["day 10-16"]["bias_kwh_h"] == pytest.approx(-1.28)  # forecast 1.28 kWh/h too low
+    assert "evening 16-22" not in err and err["bands"][0] == "night 0-6"
+    restored = ShadowLog(entries=log.to_list())
+    assert restored.entries[0].forecast_pv_kwh == 0.15  # survives storage
+
+
+def test_profile_variants():
+    from core.forecast import ProfileMethod
+    t = datetime(2026, 6, 1, 0, tzinfo=UTC)
+    hourly = [(t + timedelta(hours=i), (-0.5 if (t + timedelta(hours=i)).astimezone(AMS).hour == 13 else 1.0)
+               + (i // 24) * 0.01) for i in range(24 * 14)]
+    clip = build_load_profile(hourly, AMS)
+    signed = build_load_profile(hourly, AMS, method=ProfileMethod(clip=False))
+    assert clip.kwh_per_hour[13] == 0.0 and signed.kwh_per_hour[13] < 0  # typical surplus kept
+    trim = build_load_profile(hourly, AMS, method=ProfileMethod("trim"))
+    assert trim.kwh_per_hour[3] == pytest.approx(1.065, abs=0.01)
+    split = build_load_profile(hourly, AMS, method=ProfileMethod(daytype=True))
+    sat = datetime(2026, 6, 13, 10, tzinfo=UTC)  # Saturday
+    assert split.weekend is not None and split.quarter_kwh(sat, AMS, 0.0) == split.weekend[12] / 4
+    assert ProfileMethod("trim", 14, clip=False).name == "trim14-signed"

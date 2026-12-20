@@ -22,15 +22,54 @@ Point = Tuple[datetime, float]
 
 
 @dataclass(frozen=True)
+class ProfileMethod:
+    """How the load profile is built from past hours (defaults = v1, what HA uses).
+
+    stat: "median", "mean" or "trim" (mean without each hour's lowest and highest day).
+    days: window length (the caller selects the window; kept here so a variant is one object).
+    clip: negative hours (PV export) count as 0 load. Unclipped, a typical PV surplus stays in the
+        profile and the forecast can predict surplus quarters (the planner then gets pv_kwh).
+    daytype: separate weekday and weekend profiles (falls back to one profile while either group
+        has fewer than min_days samples for some hour).
+    """
+
+    stat: str = "median"
+    days: int = 7
+    clip: bool = True
+    daytype: bool = False
+
+    @property
+    def name(self) -> str:
+        return f"{self.stat}{self.days}{'' if self.clip else '-signed'}{'-daytype' if self.daytype else ''}"
+
+
+@dataclass(frozen=True)
 class LoadProfile:
-    """Net load in kWh per local hour of day (0-23), plus how many days it is based on."""
+    """Net load in kWh per local hour of day (0-23), plus how many days it is based on.
+
+    `weekend`: optional separate profile for Saturday and Sunday (ProfileMethod.daytype).
+    """
 
     kwh_per_hour: Mapping[int, float]
     days: int
+    weekend: Optional[Mapping[int, float]] = None
 
     def quarter_kwh(self, ts: datetime, tz: ZoneInfo, fallback_kwh: float) -> float:
-        h = self.kwh_per_hour.get(ts.astimezone(tz).hour)
+        loc = ts.astimezone(tz)
+        table = self.weekend if self.weekend is not None and loc.weekday() >= 5 else self.kwh_per_hour
+        h = table.get(loc.hour)
         return fallback_kwh if h is None else h / 4
+
+
+def _stat(values: List[float], stat: str) -> float:
+    if stat == "median":
+        return statistics.median(values)
+    if stat == "mean":
+        return statistics.fmean(values)
+    if stat == "trim":
+        v = sorted(values)
+        return statistics.fmean(v[1:-1]) if len(v) >= 4 else statistics.median(v)
+    raise ValueError(f"unknown profile stat {stat!r}")
 
 
 def net_load_hourly(imp: Mapping[datetime, float], exp: Mapping[datetime, float],
@@ -43,20 +82,29 @@ def net_load_hourly(imp: Mapping[datetime, float], exp: Mapping[datetime, float]
     return out
 
 
-def build_load_profile(hourly: Sequence[Point], tz: ZoneInfo, min_days: int = 2) -> Optional[LoadProfile]:
-    """Median net load per local hour. Negative hours (PV export) count as 0 load.
+def build_load_profile(hourly: Sequence[Point], tz: ZoneInfo, min_days: int = 2,
+                       method: ProfileMethod = ProfileMethod()) -> Optional[LoadProfile]:
+    """Net load per local hour (median by default). Clipped: negative hours (PV export) count as 0.
 
     Returns None with fewer than `min_days` samples for some hour (caller falls back).
     """
     by_hour: Dict[int, List[float]] = {h: [] for h in range(24)}
+    by_type: Dict[bool, Dict[int, List[float]]] = {False: {h: [] for h in range(24)},
+                                                   True: {h: [] for h in range(24)}}
     days = set()
     for t, v in hourly:
         loc = t.astimezone(tz)
-        by_hour[loc.hour].append(max(v, 0.0))
+        x = max(v, 0.0) if method.clip else v
+        by_hour[loc.hour].append(x)
+        by_type[loc.weekday() >= 5][loc.hour].append(x)
         days.add(loc.date())
     if any(len(v) < min_days for v in by_hour.values()):
         return None
-    return LoadProfile({h: statistics.median(v) for h, v in by_hour.items()}, len(days))
+    base = {h: _stat(v, method.stat) for h, v in by_hour.items()}
+    if not method.daytype or any(len(v) < min_days for g in by_type.values() for v in g.values()):
+        return LoadProfile(base, len(days))
+    return LoadProfile({h: _stat(v, method.stat) for h, v in by_type[False].items()}, len(days),
+                       weekend={h: _stat(v, method.stat) for h, v in by_type[True].items()})
 
 
 def export_prices(p_imp: Sequence[Point], tariff: Optional[TariffProfile], mode: str) -> List[float]:
