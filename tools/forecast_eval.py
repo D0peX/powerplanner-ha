@@ -18,6 +18,8 @@ hourly `shortwave_radiation` JSON, archive and historical-forecast API), --lat/-
 the files and coordinates stay out of the repo) and --pv-k:
   -pvfc     what HA does today: profile on net load (past PV inside) minus the PV forecast
   -pvaware  profile on estimated load = net + PV estimate of those past hours, minus the PV forecast
+  -pvaware-fc  as -pvaware, but the past PV estimate is the PV *forecast* of those hours (what the live
+            integration has: it logs the forecast per quarter, there is no PV actual)
 PV estimate = k x measured irradiance; PV forecast = k x forecast irradiance, as a day total spread
 over the day's remaining quarters by sun elevation (like the live Forecast.Solar totals).
 """
@@ -53,7 +55,10 @@ SUNNY_EXPORT_KWH = 1.0
 
 
 def pv_flag(name: str) -> Optional[str]:
-    return "pvaware" if name.endswith("-pvaware") else "pvfc" if name.endswith("-pvfc") else None
+    for f in ("pvaware-fc", "pvaware", "pvfc"):
+        if name.endswith("-" + f):
+            return f
+    return None
 
 
 class PVModel:
@@ -72,8 +77,8 @@ class PVModel:
         return {datetime.fromisoformat(t).replace(tzinfo=timezone.utc) - timedelta(hours=1): (v or 0.0) / 1000
                 for t, v in zip(h["time"], h["shortwave_radiation"])}
 
-    def estimate(self, hour: datetime) -> float:
-        return self.k * self.act.get(hour, 0.0)
+    def estimate(self, hour: datetime, from_forecast: bool = False) -> float:
+        return self.k * (self.fc if from_forecast else self.act).get(hour, 0.0)
 
     def quarters(self, day: date, now: datetime) -> Dict[datetime, float]:
         """Forecast PV per quarter of local `day` from `now` on: the day's remaining forecast total
@@ -94,9 +99,9 @@ class PVModel:
                 t += QUARTER
             w = [sun_weight(q, self.lat, self.lon) for q in qs]
             sw = sum(w)
-            self._cache[key] = {q: (total * wi / sw if sw > 0 else 0.0) for q, wi in zip(qs, w)}
             if len(self._cache) > 5000:
                 self._cache.clear()
+            self._cache[key] = {q: (total * wi / sw if sw > 0 else 0.0) for q, wi in zip(qs, w)}
         return self._cache[key]
 
     def quarter(self, ts: datetime, now: datetime) -> float:
@@ -109,8 +114,8 @@ class PVForecaster(Forecaster):
     def __init__(self, rows: List[Row], method: ProfileMethod, pv: PVModel, flag: str) -> None:
         super().__init__(rows, tz=TZ, method=method)
         self.pv = pv
-        if flag == "pvaware":
-            self.hourly = [(t, v + pv.estimate(t)) for t, v in self.hourly]
+        if flag in ("pvaware", "pvaware-fc"):
+            self.hourly = [(t, v + pv.estimate(t, flag == "pvaware-fc")) for t, v in self.hourly]
 
     def interval(self, r: Row, now: datetime) -> Interval:
         prof = self.profile(now)
@@ -120,7 +125,7 @@ class PVForecaster(Forecaster):
 
 
 def parse_variant(name: str) -> ProfileMethod:
-    name = re.sub(r"-(pvfc|pvaware)$", "", name)
+    name = re.sub(r"-(pvfc|pvaware-fc|pvaware)$", "", name)
     m = re.fullmatch(r"(median|mean|trim)(\d+)((?:-signed|-daytype)*)", name)
     if not m:
         raise ValueError(f"bad variant {name!r}")
@@ -143,8 +148,8 @@ def accuracy(rows: Sequence[Row], method: ProfileMethod, pv: Optional[PVModel] =
              flag: Optional[str] = None) -> dict:
     """Rolling day-ahead accuracy of one variant (kWh per hour)."""
     hourly = hourly_net_load(list(rows))
-    if flag == "pvaware":
-        hourly = [(t, v + pv.estimate(t)) for t, v in hourly]
+    if flag in ("pvaware", "pvaware-fc"):
+        hourly = [(t, v + pv.estimate(t, flag == "pvaware-fc")) for t, v in hourly]
     by_day, export = _daily(rows)
     days = sorted(d for d, h in by_day.items() if len(h) >= 23)
     errs: Dict[str, List[float]] = defaultdict(list)

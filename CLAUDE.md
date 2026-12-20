@@ -859,6 +859,19 @@ spring/summer. Upper bound of the whole item: backtest forecast vs oracle load ~
    lowers bias without losing money; otherwise documented and dropped.
 6. HA wiring, core + HA tests, docs. Afterwards: README update with new example charts that show the
    forecast (maintainer's request).
+Done 20 Dec: steps 1 (forecast logged per quarter, `forecast_error`, dashboard line), 2 (`tools/forecast_eval.py`),
+4 (P10/P90 band per quarter; the morning-coverage check was dropped: the DP already picks the dearest
+quarters) and absorb-window grid top-up. Results Jan-Oct 2026, hourly, follow, eta 0.87, wear 3.88, SOC-adjusted
+EUR, PV from Open-Meteo irradiance x k (k 3.4; k 2.4 in brackets), irradiance files and location not in the repo:
+| variant | 2026 1000 W | 2026 2500 W | 2027 1000 W | 2027 2500 W | day 10-16 bias kWh/h |
+|---|---|---|---|---|---|
+| oracle | 86.6 | 99.2 | 193.1 | 202.4 | |
+| median7-pvfc (live today) | 75.9 (77.8) | 86.7 (91.2) | 177.8 (179.0) | 185.6 (187.1) | -1.05 (-0.65) |
+| trim14-signed (no PV forecast) | 81.6 | 96.1 | 180.8 | 186.6 | -0.01 |
+| trim14-pvaware-fc | 82.6 (83.4) | 95.2 (96.3) | 182.4 (182.0) | 188.7 (187.9) | +0.09 (+0.08) |
+trim14-pvaware-fc = 14-day trimmed-mean profile of net load + the PV forecast logged for those past
+hours (live has no PV actual), minus today's PV forecast. Beats live today in every cell (+0.9 to +8.4),
+passes step 5; chosen. Live needs 14 days of logged PV forecast before the profile is fully corrected.
 
 TODO (later, maintainer 20 Dec 2026): support and integration tests for other battery systems (builds on
 the generic `BatteryController` TODO above: presets per brand, HA tests per preset with fake entities).
