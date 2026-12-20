@@ -92,9 +92,10 @@ sections:
             shared: true
             # Hover or tap a quarter: what was planned or done there, and why.
             custom: |
-              EVAL:function ({ seriesIndex, dataPointIndex, w }) {
+              [[[ return function ({ seriesIndex, dataPointIndex, w }) {
+                // Live state at hover time; `hass` (given by the card) when the frontend element is missing.
                 const ha = document.querySelector('home-assistant');
-                const st = (ha && ha.hass) ? ha.hass.states : {};
+                const st = ((ha && ha.hass) || hass || {}).states || {};
                 const t = Math.floor(w.globals.seriesX[seriesIndex][dataPointIndex] / 900000) * 900000;
                 const rows = e => ((st[e] || {}).attributes || {}).quarters || [];
                 const plan = rows('sensor.powerplanner_plan').find(q => Date.parse(q.start) === t);
@@ -124,11 +125,11 @@ sections:
                     if (past.reason) body += '<div style="max-width:320px;white-space:normal">' + esc(why[past.reason] || past.reason) + '</div>';
                   }
                 }
-                return '<div style="padding:6px 8px;font-size:12px;line-height:1.4"><div style="font-weight:600">' + time + '</div>' + body + '</div>';
-              }
+                return '<div style="padding:6px 8px;font-size:12px;line-height:1.4;background:var(--card-background-color,#fff);color:var(--primary-text-color,#212121);border-radius:6px"><div style="font-weight:600">' + time + '</div>' + body + '</div>';
+              } ]]]
           xaxis:
-            min: "EVAL:Date.now() - 12 * 3600000"
-            max: "EVAL:Date.now() + 24 * 3600000"
+            min: "[[[ return Date.now() - 12 * 3600000 ]]]"
+            max: "[[[ return Date.now() + 24 * 3600000 ]]]"
             tooltip: {enabled: false}  # the custom tooltip shows the time
           # One axis object, not the card's `yaxis:` list: the card copies that list per series
           # (hidden axes), and a minWidth then counts once per series.
@@ -139,6 +140,7 @@ sections:
             show: {legend_value: false}
             name: Discharge window
             type: area
+            fade: false  # v3 modern layout fades areas; a window is flat
             curve: straight
             opacity: 0.3
             stroke_width: 0
@@ -160,6 +162,7 @@ sections:
             show: {legend_value: false}
             name: PV absorb window
             type: area
+            fade: false  # v3 modern layout fades areas; a window is flat
             curve: straight
             opacity: 0.3
             stroke_width: 0
@@ -181,6 +184,7 @@ sections:
             show: {legend_value: false}
             name: Grid charge
             type: area
+            fade: false  # v3 modern layout fades areas; a window is flat
             curve: straight
             opacity: 0.4
             stroke_width: 0
@@ -255,7 +259,8 @@ sections:
         text_only: true
         content: >-
           Green up = discharging into the house, orange down = charging (measured left of "now",
-          planned right of it). Dashed: the plan at the time; grey: the house's net load.
+          planned right of it). Dashed: the plan at the time; grey: the house's net load (dotted: what
+          the planner expected at the time; grey band: a lower / higher day, 1 in 10).
       - type: custom:apexcharts-card
         grid_options: {columns: full}
         graph_span: 36h
@@ -279,9 +284,10 @@ sections:
             shared: true
             # Hover or tap a quarter: what was planned or done there, and why.
             custom: |
-              EVAL:function ({ seriesIndex, dataPointIndex, w }) {
+              [[[ return function ({ seriesIndex, dataPointIndex, w }) {
+                // Live state at hover time; `hass` (given by the card) when the frontend element is missing.
                 const ha = document.querySelector('home-assistant');
-                const st = (ha && ha.hass) ? ha.hass.states : {};
+                const st = ((ha && ha.hass) || hass || {}).states || {};
                 const t = Math.floor(w.globals.seriesX[seriesIndex][dataPointIndex] / 900000) * 900000;
                 const rows = e => ((st[e] || {}).attributes || {}).quarters || [];
                 const plan = rows('sensor.powerplanner_plan').find(q => Date.parse(q.start) === t);
@@ -311,11 +317,11 @@ sections:
                     if (past.reason) body += '<div style="max-width:320px;white-space:normal">' + esc(why[past.reason] || past.reason) + '</div>';
                   }
                 }
-                return '<div style="padding:6px 8px;font-size:12px;line-height:1.4"><div style="font-weight:600">' + time + '</div>' + body + '</div>';
-              }
+                return '<div style="padding:6px 8px;font-size:12px;line-height:1.4;background:var(--card-background-color,#fff);color:var(--primary-text-color,#212121);border-radius:6px"><div style="font-weight:600">' + time + '</div>' + body + '</div>';
+              } ]]]
           xaxis:
-            min: "EVAL:Date.now() - 12 * 3600000"
-            max: "EVAL:Date.now() + 24 * 3600000"
+            min: "[[[ return Date.now() - 12 * 3600000 ]]]"
+            max: "[[[ return Date.now() + 24 * 3600000 ]]]"
             tooltip: {enabled: false}  # the custom tooltip shows the time
           plotOptions:
             bar:
@@ -381,6 +387,18 @@ sections:
               const P = entity.attributes.quarters || [];
               const t0 = P.length ? Date.parse(P[0].start) : Infinity;
               return H.filter(q => Date.parse(q.start) < t0).map(q => [Date.parse(q.start), q.forecast_load_w ?? null]);
+          - entity: sensor.powerplanner_plan
+            extend_to: false
+            show: {legend_value: false}
+            name: Net load range (1 in 10 days lower / higher)
+            type: rangeArea
+            curve: stepline
+            stroke_width: 0
+            opacity: 0.18
+            color: "#9aa0a6"
+            data_generator: |
+              return (entity.attributes.quarters || []).filter(q => q.net_load_p10_kwh != null && q.net_load_p90_kwh != null)
+                .map(q => [Date.parse(q.start), [Math.round(q.net_load_p10_kwh * 4000), Math.round(q.net_load_p90_kwh * 4000)]]);
       - type: custom:apexcharts-card
         grid_options: {columns: full}
         graph_span: 36h
@@ -399,8 +417,8 @@ sections:
           legend: {show: false}
           tooltip: {shared: true, x: {format: "ddd HH:mm"}}
           xaxis:
-            min: "EVAL:Date.now() - 12 * 3600000"
-            max: "EVAL:Date.now() + 24 * 3600000"
+            min: "[[[ return Date.now() - 12 * 3600000 ]]]"
+            max: "[[[ return Date.now() + 24 * 3600000 ]]]"
           yaxis: {title: {text: SOC %}, min: 0, max: 100, tickAmount: 2, decimalsInFloat: 0, labels: {minWidth: 48, maxWidth: 48}}
         series:
           - entity: sensor.powerplanner_plan

@@ -1,7 +1,7 @@
 # Dashboard: see what the planner decided and why
 
 **Two views** (sections layout, need [apexcharts-card](https://github.com/RomRider/apexcharts-card)
-from HACS for the charts):
+**3.2 or newer** from HACS for the charts: `[[[ ]]]` code and the `rangeArea` band):
 
 - [powerplanner-view.yaml](powerplanner-view.yaml), the **overview**: current state and controls,
   three aligned charts (prices with the charge/discharge windows, battery power with net load,
@@ -18,11 +18,12 @@ Add each as a view: *Edit dashboard* > *+* (add view) > three dots > *Edit in YA
 file; they show as two tabs. New dashboard: open the *Raw configuration editor* and put both
 under `views:` as list items. The single cards below are the minimal version.
 
-The tooltip is an `EVAL:` function in `apex_config.tooltip.custom`. It reads the plan and history
-from `document.querySelector('home-assistant').hass`, the Home Assistant frontend's own object,
-and matches the hovered time to its quarter. Checked in headless Chrome with the installed
-apexcharts-card (5 Dec 2026); if a future frontend renames that element, the tooltip shows only
-the time.
+The tooltip is `[[[ ]]]` code in `apex_config.tooltip.custom` that returns a function (apexcharts-card
+v3; `EVAL:` is deprecated there). At hover time it reads the plan and history from
+`document.querySelector('home-assistant').hass`, the Home Assistant frontend's own object, and falls
+back to the `hass` the card passes in; it matches the hovered time to its quarter. A custom tooltip
+keeps apexcharts' own tooltip box (v3's new tooltip is not used); the content sets its own background.
+Checked in headless Chrome with apexcharts-card 3.2.0 (20 Dec 2026).
 
 `sensor.powerplanner_plan` carries the whole plan in two attributes (not recorded):
 
@@ -59,7 +60,7 @@ dashed line is what the plan said at the time. SOC has its own chart (one y-axis
 The export price line is hidden while it equals the import price (netting until 2027).
 
 The three charts line up: the same `graph_span`/`span`, the same `xaxis.min/max` (set with
-`EVAL:` to now -12 h / +24 h when the page loads, so the house icon returns there instead of to
+`[[[ return Date.now() ... ]]]` to now -12 h / +24 h when the page loads, so the house icon returns there instead of to
 all data), and one y-axis per chart with a fixed label width. Two apexcharts-card pitfalls,
 found by rendering the view with the installed card in headless Chrome (30 Nov 2026):
 - No `chart.group`: apexcharts pushes one chart's options (axes, colours) to every chart in the
@@ -67,8 +68,11 @@ found by rendering the view with the installed card in headless Chrome (30 Nov 2
 - The axis is a single `apex_config.yaxis` object, not the card's `yaxis:` list. The card copies
   that list once per series as hidden axes, and a `labels.minWidth` then reserves space once per
   series (6 x in the price chart), which shifted the plot areas apart.
-Zoom and pan therefore work per chart. For a different window change `graph_span`,
-`span.offset` and both `EVAL` expressions in all three charts. Quarters logged before v0.4.5 have no reason, export price, stored
+Zoom and pan therefore work per chart. apexcharts-card v3 has a card-level `sync: {group: ...}`
+(shared hover time and zoom); it did not show a shared crosshair or zoom in headless Chrome and gave
+the SOC chart a stray reset button, so the view does not use it (try it live if you like). v3's modern
+layout fades areas towards the bottom; the window areas set `fade: false`. For a different window
+change `graph_span`, `span.offset` and both `[[[ ]]]` expressions in all three charts. Quarters logged before v0.4.5 have no reason, export price, stored
 value, SOC or grid power; those lines start where the new version started. Their window is
 derived from the mode (DISCHARGE, ABSORB_PV).
 

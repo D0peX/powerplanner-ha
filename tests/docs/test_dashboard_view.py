@@ -177,22 +177,32 @@ def test_details_view_holds_the_tables_and_the_overview_does_not():
 def test_tooltip_explains_the_hovered_quarter(tmp_path):
     charts = _charts()
     tips = [c["apex_config"]["tooltip"]["custom"] for c in charts if "custom" in c["apex_config"].get("tooltip", {})]
-    assert len(tips) == 2 and all(t.strip().startswith("EVAL:") for t in tips)
+    # apexcharts-card v3: [[[ ]]] code is a function body (hass, states, user, variables) that returns
+    # the tooltip function; `EVAL:` is deprecated.
+    assert len(tips) == 2 and all(t.strip().startswith("[[[") and t.strip().endswith("]]]") for t in tips)
     plan, hist = _plan_state(), _history_state()
     plan["attributes"]["quarters"][4]["explanation"] = "avoid import at 34.0 ct"
     t_plan = plan["attributes"]["quarters"][4]["start"]
     t_hist = hist["attributes"]["quarters"][1]["start"]
-    js = ("global.document={querySelector:()=>({hass:{states:{'sensor.powerplanner_plan':%s,"
-          "'sensor.powerplanner_history':%s}}})};\nconst f=eval('('+%s+')');\n"
+    body = tips[0].strip()[3:-3]
+    js = ("const H={states:{'sensor.powerplanner_plan':%s,'sensor.powerplanner_history':%s}};\n"
+          "global.document={querySelector:()=>({hass:H})};\n"
+          "const make=(h)=>new Function('hass','states','user','variables',%s)(h,h&&h.states,null,{});\n"
+          "const f=make(null);\n"
           "const w=x=>({globals:{seriesX:[[x]]}});\n"
-          "console.log(JSON.stringify([f({seriesIndex:0,dataPointIndex:0,w:w(Date.parse(%s)+899000)}),"
-          "f({seriesIndex:0,dataPointIndex:0,w:w(Date.parse(%s))}), f({seriesIndex:0,dataPointIndex:0,w:w(0)})]));"
-          % (json.dumps(plan), json.dumps(hist), json.dumps(tips[0].strip()[5:]), json.dumps(t_plan), json.dumps(t_hist)))
+          "const out=[f({seriesIndex:0,dataPointIndex:0,w:w(Date.parse(%s)+899000)}),"
+          "f({seriesIndex:0,dataPointIndex:0,w:w(Date.parse(%s))}), f({seriesIndex:0,dataPointIndex:0,w:w(0)})];\n"
+          "global.document={querySelector:()=>null};\n"  # no frontend element: the card's hass is used
+          "out.push(make(H)({seriesIndex:0,dataPointIndex:0,w:w(Date.parse(%s))}));\n"
+          "console.log(JSON.stringify(out));"
+          % (json.dumps(plan), json.dumps(hist), json.dumps(body), json.dumps(t_plan), json.dumps(t_hist),
+             json.dumps(t_plan)))
     f = tmp_path / "tip.js"
     f.write_text(js)
     res = subprocess.run([NODE, str(f)], capture_output=True, text=True, timeout=30)
     assert res.returncode == 0, res.stderr
-    future, past, none = json.loads(res.stdout)
+    future, past, none, fallback = json.loads(res.stdout)
+    assert "avoid import at 34.0 ct" in fallback
     assert "avoid import at 34.0 ct" in future and "Plan: discharge 1.00 kW" in future
     assert "discharge 1.00 kW measured" in past and "Price 41.0 ct" in past
     assert "Price" not in none  # no data for that time: only the time
