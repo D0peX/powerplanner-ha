@@ -145,7 +145,7 @@ def run(rows: List[Row], bat: BatterySpec, cfg: PlannerConfig, start_soc: Option
         tol: float = 0.01, temp: Optional[dict] = None, standby_w: float = 0.0,
         tz: ZoneInfo = DEFAULT_TZ, keep_log: bool = False,
         progress: Optional[Callable[[int, int], None]] = None,
-        method: Optional[ProfileMethod] = None) -> dict:
+        method: Optional[ProfileMethod] = None, forecaster: Optional["Forecaster"] = None) -> dict:
     """Simulate `bat` over `rows` and return totals (EUR, kWh) for no battery, recorded, simulated.
 
     load: oracle (perfect net-load foresight) | forecast (7-day median per hour, like live).
@@ -164,7 +164,7 @@ def run(rows: List[Row], bat: BatterySpec, cfg: PlannerConfig, start_soc: Option
     group = "day" if (rows[-1].ts - rows[0].ts).days <= 62 else "month"
     daily: dict = defaultdict(lambda: [0.0, 0.0, 0.0])  # baseline, recorded, simulated (incl. wear)
     tracker = StoredCostTracker.with_initial(bat.eta_rt, soc - bat.e_min, sum(r.p_imp for r in rows) / len(rows))
-    fc = Forecaster(rows, temp=temp, tz=tz, method=method) if load == "forecast" else None
+    fc = (forecaster or Forecaster(rows, temp=temp, tz=tz, method=method)) if load == "forecast" else None
     sim_cost = sim_wear = sim_dis = sim_ch = 0.0
     batt_to_grid = grid_to_batt_unplanned = 0.0
     exp_total = exp_in_dis_win = exp_in_dis_win_val = 0.0  # surplus exported, and inside a discharge window
@@ -191,7 +191,7 @@ def run(rows: List[Row], bat: BatterySpec, cfg: PlannerConfig, start_soc: Option
             wins = windows(p, horizon, bat, cfg.min_margin_eur_per_kwh, tol) if execution == "follow" else []
         q = p.quarters[pos]
         if execution == "follow":
-            d = dispatch_for(p, wins, pos, bat, plan_horizon)
+            d = dispatch_for(p, wins, pos, bat, plan_horizon, cfg.min_margin_eur_per_kwh)
             ac_in, ac_out = execute_quarter(d, r.net_load, soc, bat)
             mode = d.mode.value + ("~" if d.follow else "")
         else:

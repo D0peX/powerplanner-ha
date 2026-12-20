@@ -134,3 +134,27 @@ def test_follower_applies_the_bias_factor():
     base = LoadFollower(bat, prof).update(Dispatch(Mode.DISCHARGE, True, 1000, 1.0), 600, 0, 3.0)
     wide = LoadFollower(bat, prof).update(Dispatch(Mode.DISCHARGE, True, 1000, 1.0, bias_factor=2.4), 600, 0, 3.0)
     assert base.watts == 575 and abs(wide.watts - (600 - 60)) < 1e-6
+
+
+def test_absorb_window_tops_up_from_the_grid_only_when_a_grid_kwh_is_worth_storing():
+    """Backtest Jan-Oct 2026 (netting): a forecast PV surplus that did not come left the battery
+    emptier than charging from cheap midday grid prices; the absorb window now charges at least
+    the planned power when the normal charge rule allows it."""
+    from core.dispatch import grid_topup_w
+    from core.follow import LoadFollower
+    bat = reference_battery(eta_rt=0.87)
+    # stored value 40 ct: storing a 25 ct grid kWh pays (25 < 40 x 0.87 - 3 = 31.8), a 33 ct one not
+    assert grid_topup_w(1200, 0.25, 0.40, bat, 0.03) == 1200
+    assert grid_topup_w(1200, 0.33, 0.40, bat, 0.03) == 0.0
+    assert grid_topup_w(0.0, 0.10, 0.40, bat, 0.03) == 0.0  # nothing planned: nothing bought
+    d = Dispatch(Mode.ABSORB_PV, True, -bat.max_charge_w, bat.e_max, min_charge_w=1200)
+    ac_in, _ = execute_quarter(d, 0.05, bat.e_min + 1.0, bat)  # no surplus at all (house imports)
+    assert abs(ac_in - 0.3) < 1e-9  # planned 1200 W for a quarter, from the grid
+    ac_in, _ = execute_quarter(d, -0.35, bat.e_min + 1.0, bat)  # more PV than planned: take the PV
+    assert abs(ac_in - 0.35) < 1e-9
+    f = LoadFollower(bat)
+    for _ in range(20):
+        sp = f.update(d, 200.0, f.last, bat.e_min + 1.0)  # 200 W import, battery output fed back
+    assert sp.reason == "absorb_topup" and sp.watts == -1200
+    no_topup = Dispatch(Mode.ABSORB_PV, True, -bat.max_charge_w, bat.e_max)
+    assert execute_quarter(no_topup, 0.05, bat.e_min + 1.0, bat)[0] == 0.0  # unchanged without it

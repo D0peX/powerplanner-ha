@@ -865,7 +865,7 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         state.plan_mode = cur.mode.value
         state.windows = windows(result, intervals, spec, pcfg.min_margin_eur_per_kwh,
                                 float(self.cfg[CONF_WINDOW_TOL_CT]) / 100)
-        d = dispatch_for(result, state.windows, 0, spec, intervals)
+        d = dispatch_for(result, state.windows, 0, spec, intervals, pcfg.min_margin_eur_per_kwh)
         state.dispatch = d
         state.mode, state.power_w, state.reason = d.mode.value, round(d.power_w), cur.reason
         state.explanation = cur.explanation

@@ -101,7 +101,11 @@ class LoadFollower:
             if soc_kwh >= ceil - c.limit_hysteresis_kwh:
                 return Setpoint(0.0, "at_ceiling")
             cap = min(-d.power_w, b.max_charge_w)
-            return Setpoint(-max(min(-net_w - c.bias_w, cap), 0.0), "follow_surplus")
+            surplus = max(min(-net_w - c.bias_w, cap), 0.0)
+            topup = min(d.min_charge_w, cap)
+            if topup > surplus:  # forecast PV short: the planned charge, the rest from the grid
+                return Setpoint(-topup, "absorb_topup")
+            return Setpoint(-surplus, "follow_surplus")
         if d.power_w < 0:
             if soc_kwh >= b.e_max - c.limit_hysteresis_kwh:
                 return Setpoint(0.0, "at_ceiling")

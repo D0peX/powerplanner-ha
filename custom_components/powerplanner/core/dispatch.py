@@ -13,7 +13,13 @@ So the plan is turned into **windows**:
   price is at most `tol` below the cheapest planned discharge quarter in the window (and still
   worth more than keeping the energy). Inside, the battery follows the household load (never
   exports), down to a **floor**: the SOC the plan wants to keep after the window.
-- absorb window: same for PV surplus with the export price, up to a **ceiling**.
+- absorb window: same for PV surplus with the export price, up to a **ceiling**. When the
+  plan's charge for a quarter is worth buying from the grid too (import price below the stored
+  value x eta_rt minus min_margin, the normal charge rule), the executor charges at least the
+  planned power and takes the shortfall from the grid (`min_charge_w`): if the forecast PV does not
+  come, the battery is not left emptier than a grid-charge plan would have made it. Backtest
+  Jan-Oct 2026 (netting): a profile that forecasts PV surplus lost EUR 6-12 without this, because
+  the plan absorbed forecast PV instead of charging from cheap midday grid prices.
 
 Energy not used in one quarter simply stays for the next quarter of the window; the rolling
 re-plan (every quarter) moves what is left after the window. The cost of following the load
@@ -60,6 +66,7 @@ class Dispatch:
     window: Optional[Window] = None
     note: str = ""  # idle quarters: what happens to unforecast PV surplus, and why
     bias_factor: float = 1.0  # follow discharge: multiplies the residual-import bias (export_bias_factor)
+    min_charge_w: float = 0.0  # follow absorb: charge at least this, the rest from the grid (top-up)
 
 
 MAX_BIAS_FACTOR = 3.0
@@ -150,8 +157,17 @@ def windows(plan: Plan, intervals: Sequence[Interval], battery: BatterySpec,
     return out
 
 
+def grid_topup_w(planned_charge_w: float, p_imp: float, stored_value: float, battery: BatterySpec,
+                 min_margin: float) -> float:
+    """Charge power that may come from the grid in an absorb quarter: the planned charge, if a
+    grid kWh is worth storing (p_imp < stored_value x eta_rt - min_margin), else 0."""
+    if planned_charge_w <= _W or p_imp >= stored_value * battery.eta_rt - min_margin:
+        return 0.0
+    return min(planned_charge_w, battery.max_charge_w)
+
+
 def dispatch_for(plan: Plan, wins: Sequence[Window], index: int, battery: BatterySpec,
-                 intervals: Optional[Sequence[Interval]] = None) -> Dispatch:
+                 intervals: Optional[Sequence[Interval]] = None, min_margin: float = 0.0) -> Dispatch:
     """Executor instruction for quarter `index` of the plan.
 
     With `intervals`, an idle quarter becomes an *opportunistic absorb*: if PV surplus shows up
@@ -167,7 +183,10 @@ def dispatch_for(plan: Plan, wins: Sequence[Window], index: int, battery: Batter
                 f = 1.0 if iv is None else export_bias_factor(
                     iv.p_imp, iv.p_exp, q.stored_value_eur_per_kwh * battery.eta_d)
                 return Dispatch(Mode.DISCHARGE, True, battery.max_discharge_w, w.limit_kwh, w, bias_factor=f)
-            return Dispatch(Mode.ABSORB_PV, True, -battery.max_charge_w, w.limit_kwh, w)
+            iv = next((i for i in intervals or [] if i.start == q.start), None)
+            topup = 0.0 if iv is None else grid_topup_w(-q.power_w, iv.p_imp, q.stored_value_eur_per_kwh,
+                                                        battery, min_margin)
+            return Dispatch(Mode.ABSORB_PV, True, -battery.max_charge_w, w.limit_kwh, w, min_charge_w=topup)
     if q.power_w < -_W:
         return Dispatch(Mode.CHARGE_GRID, False, q.power_w, q.soc_end_kwh)
     if q.power_w > _W:  # discharge outside a window cannot happen, keep it safe anyway
@@ -195,7 +214,8 @@ def execute_quarter(d: Dispatch, net_load_kwh: float, soc_kwh: float,
     """Quarter-level simulation of the executor: returns (ac_in, ac_out) in kWh.
 
     net_load_kwh is the *actual* household net load (load - PV) of the quarter.
-    Follow mode never exports battery energy and never charges from the grid.
+    Follow mode never exports battery energy; it charges from the grid only up to
+    `min_charge_w` in an absorb quarter (top-up, see module docstring).
     """
     b = battery
     room_dc = max(b.e_max - soc_kwh, 0.0)
@@ -207,7 +227,8 @@ def execute_quarter(d: Dispatch, net_load_kwh: float, soc_kwh: float,
     if d.follow and d.power_w < 0:
         ceil = b.e_max if d.limit_kwh is None else min(d.limit_kwh, b.e_max)
         cap = min(-d.power_w, b.max_charge_w) / 1000 * QUARTER_H
-        return max(min(cap, max(-net_load_kwh, 0.0), max(ceil - soc_kwh, 0.0) / b.eta_c), 0.0), 0.0
+        want = max(max(-net_load_kwh, 0.0), min(d.min_charge_w, b.max_charge_w) / 1000 * QUARTER_H)
+        return max(min(cap, want, max(ceil - soc_kwh, 0.0) / b.eta_c), 0.0), 0.0
     if d.power_w > 0:
         return 0.0, min(d.power_w / 1000 * QUARTER_H, avail_dc * b.eta_d)
     if d.power_w < 0:
