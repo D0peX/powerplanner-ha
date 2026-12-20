@@ -123,3 +123,29 @@ def test_net_load_band_from_the_profile_window():
     assert iv.net_p10_kwh == pytest.approx(1.06 / 4 - 0.2)
     assert iv.net_p90_kwh == pytest.approx(1.54 / 4 - 0.06)
     assert iv.net_p10_kwh < iv.net_kwh < iv.net_p90_kwh
+
+
+def test_live_profile_adds_the_logged_pv_forecast_back_before_subtracting_it_again():
+    """v2 load forecast: the history of net load already has PV in it; adding the PV forecast that
+    was logged for those hours gives an estimated load, so the plan subtracts PV only once."""
+    from core.forecast import LIVE_PROFILE, PVHistory, estimated_load_hourly
+    t0 = datetime(2026, 6, 1, 0, tzinfo=UTC)
+    pv = PVHistory()
+    net = []
+    for i in range(24 * 14):
+        t = t0 + timedelta(hours=i)
+        sun = 0.8 if t.astimezone(AMS).hour == 13 else 0.0  # 0.8 kWh PV at 13:00 local every day
+        for k in range(4):
+            pv.record(t + timedelta(minutes=15 * k), sun / 4)
+        pv.record(t, sun / 4)  # recording a quarter twice (restart) does not count it twice
+        net.append((t, 1.0 - sun))  # house uses 1.0 kWh every hour
+    old = build_load_profile(net, AMS)
+    new = build_load_profile(estimated_load_hourly(net, pv.hourly()), AMS, method=LIVE_PROFILE)
+    assert old.kwh_per_hour[13] == pytest.approx(0.2)  # v1: PV already inside, subtracted again later
+    assert new.kwh_per_hour[13] == pytest.approx(1.0)  # v2: the load itself
+    q = datetime(2026, 6, 15, 11, 0, tzinfo=UTC)  # 13:00 local tomorrow, forecast 0.2 kWh PV
+    iv = build_intervals([(q, 0.25)], [0.25], AMS, new, 0.25, {q: 0.2})[0]
+    assert iv.net_kwh == pytest.approx(0.05)  # 0.25 load - 0.2 PV, not 0.05 - 0.2
+    pv.prune(datetime(2026, 6, 15, tzinfo=UTC), 7)
+    assert min(datetime.fromisoformat(k) for k in pv.to_dict()) >= datetime(2026, 6, 8, tzinfo=UTC)
+    assert PVHistory(pv.to_dict()).hourly() == pv.hourly()  # survives storage

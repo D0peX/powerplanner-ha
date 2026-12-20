@@ -38,7 +38,7 @@ from .const import (
     CONF_SOLAR_PEAK_TOMORROW, CONF_SOLAR_TODAY_REMAINING, CONF_SOLAR_TOMORROW, CONF_TARIFF_MODE,
     CONF_TIBBER_HOME, CONF_VAT_PCT, CONF_WARRANTY_CYCLES, CONF_WEAR_CT, DEFAULTS, DOMAIN,
     PRICE_REFRESH_MINUTES, PRICE_RETRY_MINUTES, PRICE_SOURCE_ATTRIBUTES, PRICE_SOURCE_TIBBER,
-    PROFILE_DAYS, PROFILE_REFRESH_HOURS, PUBLISH_HOUR, STORAGE_VERSION, VALUE_MAX_AGE_MINUTES,
+    LOAD_PROFILE_DAYS, PROFILE_DAYS, PROFILE_REFRESH_HOURS, PUBLISH_HOUR, STORAGE_VERSION, VALUE_MAX_AGE_MINUTES,
     CONF_WINDOW_TOL_CT, FOLLOW_MIN_INTERVAL_S, SIGNAL_SETPOINT, CONF_IMPORT_POWER,
     CONF_OPERATING_MODE, CONF_RESPONSE, FOREIGN_WRITER_PREFIXES, CONF_ETA_SOURCE, EFFICIENCY_DAYS,
     MISSING_NOTIFY_S,
@@ -49,8 +49,8 @@ from .core.economics import StoredCostTracker, wear_from_purchase
 from .core.follow import LoadFollower, response_profile
 from .connectors.marstek_control import MarstekController
 from .core.models import Mode
-from .core.forecast import (LoadProfile, build_intervals, build_load_profile, export_prices,
-                            local_midnight, net_load_hourly)
+from .core.forecast import (LIVE_PROFILE, LoadProfile, PVHistory, build_intervals, build_load_profile,
+                            estimated_load_hourly, export_prices, local_midnight, net_load_hourly)
 from .core.models import QUARTER, BatterySpec, Interval, Plan, PlannerConfig, QuarterPlan
 from .core.planner import plan as run_plan
 from .core.prices import parse_price_list, parse_tibber_get_prices, to_quarters
@@ -130,6 +130,7 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         self._profile_at: datetime | None = None
         self._last_valid: dict[str, tuple[float, datetime]] = {}
         self.shadow = ShadowLog()
+        self.pv_history = PVHistory()
         # Live inputs the follower needs; while any is missing the battery idles (never guess).
         self.missing: list[str] = []
         self.missing_since: datetime | None = None
@@ -159,6 +160,11 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         data = await self._store.async_load() or {}
         self.shadow = ShadowLog(entries=data.get("shadow", []), counters=data.get("shadow_counters"))
         self.days = list(data.get("days", []))
+        self.pv_history = PVHistory(data.get("pv_history"))
+        if not self.pv_history.q:  # first start of v0.5.5: seed from the quarter log (7 days)
+            for e in self.shadow.entries:
+                if e.forecast_pv_kwh is not None:
+                    self.pv_history.record(datetime.fromisoformat(e.start), e.forecast_pv_kwh)
         t = data.get("tracker")
         if t:
             self.tracker = StoredCostTracker(t["eta_c"], t["eta_d"], t["energy_dc_kwh"], t["cost_eur"])
@@ -371,6 +377,7 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
             "shadow": self.shadow.to_list(),
             "shadow_counters": self.shadow.counters_state(),
             "days": self.days,
+            "pv_history": self.pv_history.to_dict(),
             "tracker": None if t is None else {
                 "eta_c": t.eta_c, "eta_d": t.eta_d, "energy_dc_kwh": t.energy_dc_kwh,
                 "cost_eur": t.cost_eur, "estimated": self._tracker_estimated},
@@ -470,7 +477,7 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         exp_ids = self.cfg.get(CONF_EXPORT_COUNTERS) or []
         chg_ids, dis_ids = self._counter_ids()
         ids = set(imp_ids) | set(exp_ids) | set(chg_ids) | set(dis_ids)
-        start = local_midnight(now, self.tz, -PROFILE_DAYS).astimezone(timezone.utc)
+        start = local_midnight(now, self.tz, -LOAD_PROFILE_DAYS).astimezone(timezone.utc)
         end = local_midnight(now, self.tz).astimezone(timezone.utc)
         try:
             stats = await get_instance(self.hass).async_add_executor_job(
@@ -495,7 +502,10 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
             self._profile = None
             return
         hourly = net_load_hourly(imp, series(exp_ids), series(chg_ids), series(dis_ids))
-        self._profile = build_load_profile(hourly, self.tz)
+        # Estimated load = net load + the PV forecast logged for those hours; the PV forecast of the
+        # plan horizon is subtracted once, in build_intervals (core/forecast.py, v2).
+        self._profile = build_load_profile(estimated_load_hourly(hourly, self.pv_history.hourly()),
+                                           self.tz, method=LIVE_PROFILE)
 
     # ---------------------------------------------------------------- standby drain
     async def _refresh_standby(self, now: datetime) -> None:
@@ -910,6 +920,9 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
             price = self._prices_at(q)
             cur, d = state.current, state.dispatch
             iv = next((i for i in state.intervals if i.start == q), None)
+            if iv is not None:
+                self.pv_history.record(q, iv.pv_kwh)
+                self.pv_history.prune(now, LOAD_PROFILE_DAYS + 1)
             self.shadow.open_quarter(
                 q, state.mode, state.power_w, price if price is not None else 0.0,
                 reason=state.reason, dp_power_w=None if cur is None else cur.power_w,

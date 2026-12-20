@@ -149,7 +149,7 @@ async def test_setup_plans_in_shadow_mode(hass: HomeAssistant, amsterdam) -> Non
     calls = _register_tibber(hass)
     _marstek_states(hass, "m1")
     _other_states(hass)
-    await _setup(hass)
+    entry = await _setup(hass)
     assert len(calls) == 2  # today and tomorrow, by start date
     mode = hass.states.get("sensor.powerplanner_mode")
     assert mode is not None and mode.attributes["operating_mode"] == "shadow"
@@ -166,6 +166,9 @@ async def test_setup_plans_in_shadow_mode(hass: HomeAssistant, amsterdam) -> Non
     q = hist.attributes["quarters"][0]
     assert q["start"] == plan.attributes["quarters"][0]["start"] and q["reason"] and q["price_ct"] is not None
     assert q["battery_w"] is None  # still open
+    assert q["forecast_load_w"] is not None  # the planner's assumption is logged (forecast plan step 1)
+    stored = entry.runtime_data._store_data()["pv_history"]  # PV forecast kept for the load estimate
+    assert q["start"] in stored
     assert float(hass.states.get("sensor.powerplanner_stored_value").state) > 0
     pv = hass.states.get("sensor.powerplanner_pv_forecast_horizon")
     assert pv.attributes["tomorrow_kwh"] == pytest.approx(1.7)  # Wh converted

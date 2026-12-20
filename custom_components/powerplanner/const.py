@@ -118,6 +118,7 @@ PRICE_REFRESH_MINUTES = 60
 PRICE_RETRY_MINUTES = 10
 PROFILE_REFRESH_HOURS = 6
 PROFILE_DAYS = 7
+LOAD_PROFILE_DAYS = 14  # load profile window (core.forecast.LIVE_PROFILE); PV history kept as long
 VALUE_MAX_AGE_MINUTES = 15  # keep a last valid sensor value through short `unavailable` blips
 
 # Load follower (shadow: computed and published, never written to a device).

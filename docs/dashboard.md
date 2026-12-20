@@ -141,7 +141,10 @@ The explanation of a block is that of its first quarter.
   current SOC. Also at start-up and after a settings change.
 - **Prices** are fetched at most once an hour, and from 15:00 every 10 minutes until
   tomorrow's prices are in.
-- **Load profile** (7-day median from the recorder statistics) is refreshed every 6 hours.
+- **Load profile** is refreshed every 6 hours: a 14-day trimmed mean per local hour of the estimated
+  load, i.e. net load from the recorder statistics plus the PV forecast logged for those hours (the
+  history already contains PV; adding it back means the plan subtracts the PV forecast only once).
+  Hours from before v0.5.5 have no logged PV forecast and count as PV 0.
 - **Load follower** (`sensor.powerplanner_setpoint`): on every grid-meter or battery-power
   update, at most every 5 s, it computes the battery setpoint for this quarter. In a discharge
   window it covers the household load up to the power limit and never exports; in a PV window

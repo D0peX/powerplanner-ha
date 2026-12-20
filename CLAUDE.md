@@ -872,14 +872,16 @@ EUR, PV from Open-Meteo irradiance x k (k 3.4; k 2.4 in brackets), irradiance fi
 trim14-pvaware-fc = 14-day trimmed-mean profile of net load + the PV forecast logged for those past
 hours (live has no PV actual), minus today's PV forecast. Beats live today in every cell (+0.9 to +8.4),
 passes step 5; chosen. Live needs 14 days of logged PV forecast before the profile is fully corrected.
+Wired in v0.5.5 (`core.forecast.LIVE_PROFILE`, `PVHistory` in the store as `pv_history`, seeded from the
+quarter log). Sizing mode keeps the 7-day median (no PV forecast in history).
 
 TODO (later, maintainer 20 Dec 2026): support and integration tests for other battery systems (builds on
 the generic `BatteryController` TODO above: presets per brand, HA tests per preset with fake entities).
 
 Known gaps (next steps):
-- Load profile is net load (PV of past days included), PV forecast is subtracted again:
-  underestimates daytime load on sunny days. Planned discharge shows ~922 W instead of 1000 W
-  (SOC-grid quantisation, same root cause as the label flapping).
+- Load profile: fixed in v0.5.5 (estimated load = net + logged PV forecast, 14-day trimmed mean);
+  the PV forecast itself is still a daily total spread by sun elevation. Planned discharge shows
+  ~922 W instead of 1000 W (SOC-grid quantisation, same root cause as the label flapping).
 - Load/PV forecast (backtest uses perfect foresight); P50/P90.
 - Tariff profile: wired (`tariff_mode`, `core.tariff.nl_profile`); still to confirm against a real
   2027 invoice (export VAT, behaviour when the monthly subtotal turns negative).

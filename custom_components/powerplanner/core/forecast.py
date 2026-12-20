@@ -1,10 +1,15 @@
 """Load forecast v1 and planner-input assembly (pure Python).
 
 Load: without a PV actual (reference scenario) only **net load** = grid import - grid export +
-battery discharge - battery charge is observable (CLAUDE.md section 4). v1 forecasts it as the
-median per local hour of day over the last N days. Known limitation: on sunny days the history
-already contains PV, so daytime net load underestimates gross load while the PV forecast is
-subtracted again. Harmless in winter; to be replaced by a PV-aware model (roadmap step 4).
+battery discharge - battery charge is observable (CLAUDE.md section 4). v1 forecast the median
+net load per local hour over 7 days and subtracted the PV forecast from it, while that history
+already had PV in it: daytime net load was 1.05 kWh/h too low on average (backtest Jan-Oct 2026).
+
+v2 (LIVE_PROFILE): the profile is built on an *estimated load* = net load + the PV forecast that
+was logged for those past hours (`PVHistory`; there is no PV actual), as a 14-day trimmed mean per
+local hour; the planner then subtracts today's PV forecast once. Backtest (tools/forecast_eval.py,
+variant trim14-pvaware-fc): day bias -1.05 -> +0.09 kWh/h, +EUR 0.9 to 8.4 per 10 months in all
+eight scenario/power combinations. Hours without a logged PV forecast count as PV 0 (the v1 case).
 """
 
 from __future__ import annotations
@@ -89,6 +94,43 @@ def _stat(values: List[float], stat: str) -> float:
         v = sorted(values)
         return statistics.fmean(v[1:-1]) if len(v) >= 4 else statistics.median(v)
     raise ValueError(f"unknown profile stat {stat!r}")
+
+
+LIVE_PROFILE = ProfileMethod("trim", 14)
+
+
+class PVHistory:
+    """PV forecast per past quarter as the planner used it (kWh), for the load estimate above.
+
+    Keyed by UTC quarter start, so re-recording a quarter (restart) does not count it twice.
+    """
+
+    def __init__(self, data: Optional[Mapping[str, float]] = None) -> None:
+        self.q: Dict[str, float] = dict(data or {})
+
+    def record(self, start: datetime, kwh: Optional[float]) -> None:
+        if kwh is not None:
+            self.q[start.astimezone(timezone.utc).isoformat()] = round(max(kwh, 0.0), 4)
+
+    def prune(self, now: datetime, days: int) -> None:
+        lo = now - timedelta(days=days)
+        self.q = {k: v for k, v in self.q.items() if datetime.fromisoformat(k) >= lo}
+
+    def hourly(self) -> Dict[datetime, float]:
+        out: Dict[datetime, float] = {}
+        for k, v in self.q.items():
+            t = datetime.fromisoformat(k)
+            h = t.replace(minute=0, second=0, microsecond=0)
+            out[h] = out.get(h, 0.0) + v
+        return out
+
+    def to_dict(self) -> Dict[str, float]:
+        return dict(self.q)
+
+
+def estimated_load_hourly(net: Sequence[Point], pv: Mapping[datetime, float]) -> List[Point]:
+    """Net load + the PV forecast logged for that hour (0 where none was logged)."""
+    return [(t, v + pv.get(t, 0.0)) for t, v in net]
 
 
 def net_load_hourly(imp: Mapping[datetime, float], exp: Mapping[datetime, float],

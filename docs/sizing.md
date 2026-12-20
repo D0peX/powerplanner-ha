@@ -57,7 +57,8 @@ the last result is older than a week.
 - Hourly data: import and export within the same hour are netted, and the price is the hour's
   average. Fast PV/load swings within an hour are invisible, so the PV value is understated for
   some households and the arbitrage slightly overstated (quarter prices vary more).
-- The load forecast is the 7-day median the live planner uses, without a PV forecast; executed
+- The load forecast is a 7-day median of net load without a PV forecast (the live planner uses a
+  PV-aware 14-day profile, which needs a logged PV forecast that history does not have); executed
   against the real load (follow), like the real controller.
 - Efficiency per power level, battery ageing, a grid connection limit and flex loads are not
   modelled.
