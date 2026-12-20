@@ -850,7 +850,12 @@ spring/summer. Upper bound of the whole item: backtest forecast vs oracle load ~
 3. Variants: (a) no double PV: profile on estimated load = net + PV estimate of those past days (the
    recorded forecast totals spread the same way), no clipping at 0, plan net = profile - PV forecast;
    (b) median / mean / trimmed mean, 7 vs 14 days, weekday vs weekend; (c) PV calibration factor from
-   export hours (lower bound of real PV); (d) the existing temperature fit (expected ~EUR 0).
+   export hours (lower bound of real PV); (d) outdoor temperature (heat pump, maintainer's request):
+   scale the 7-day profile by forecast heating degree days (HA `weather.get_forecasts`, hourly) vs the
+   window's own degree days; judged per season (winter / shoulder / summer) and for 1 and 2 units.
+   v0.4.1 found ~EUR 0 with oracle temperature (winter: peak load exceeds the battery anyway); the
+   shoulder season and a larger battery were not checked separately. If it does not pass step 5,
+   keep it for flex loads (heat-pump shifting, roadmap 4), where temperature is the core input.
 4. Load P50/P90 from the residual quantiles per hour; published (sensors, dashboard band), P90 only for a
    morning-coverage check, the DP keeps planning on P50.
 5. Acceptance: a variant ships only if it gains >= EUR 3 per 10 months in the backtest (2027 rules) or
