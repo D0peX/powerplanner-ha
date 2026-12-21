@@ -36,7 +36,8 @@ def _plan_state() -> dict:
         quarters.append({"start": iso, "mode": "CHARGE_GRID" if i == 0 else ("DISCHARGE" if i in (4, 6) else "IDLE"),
                          "power_w": -1500 if i == 0 else (1000 if i in (4, 6) else 0), "soc_end_kwh": 2.0,
                          "price_ct": 30.0 + i, "export_ct": 3.0, "net_load_kwh": 0.4, "value_ct": 33.0})
-    windows = [{"kind": "discharge", "start": quarters[3]["start"], "end": quarters[7]["start"]}]
+    windows = [{"kind": "discharge", "start": quarters[3]["start"], "end": quarters[7]["start"],
+                "limit_kwh": 1.0, "threshold_ct": 32.0, "planned_kwh": 0.5}]
     return {"entity_id": "sensor.powerplanner_plan", "state": "8",
             "attributes": {"quarters": quarters, "windows": windows,
                            "battery": {"capacity_kwh": 5.12, "max_discharge_w": 1000}}}
@@ -90,7 +91,7 @@ def test_chart_generators_run(tmp_path):
     assert set(out) == set(names)
     for name, pts in out.items():
         assert all(len(p) == 2 for p in pts), name
-    win = [p for p in out["Discharge window"] if p[1] is not None]
+    win = [p for p in out["Discharge window (covers the load)"] if p[1] is not None]
     assert len(win) == 12  # 2 past + 4 planned quarters in a window, 2 points each (stepped fill)
     assert [p for p in out["Grid charge"] if p[1] is not None][0][1] == 30.0
     # Past and plan join without overlap: 4 history quarters (the 5th is the plan's first) + 8,
@@ -203,7 +204,11 @@ def test_tooltip_explains_the_hovered_quarter(tmp_path):
     assert res.returncode == 0, res.stderr
     future, past, none, fallback = json.loads(res.stdout)
     assert "avoid import at 34.0 ct" in fallback
-    assert "avoid import at 34.0 ct" in future and "Plan: discharge 1.00 kW" in future
+    assert "avoid import at 34.0 ct" in future
+    # Inside a window the tooltip says the battery covers the load there, and labels the quarter's
+    # own plan, so a green quarter planned "idle" is not a contradiction (21 Dec 2026).
+    assert "Discharge window: covers the house load, 0.50 kWh" in future
+    assert "This quarter on its own: discharge 1.00 kW" in future
     assert "discharge 1.00 kW measured" in past and "Price 41.0 ct" in past
     assert "Price" not in none  # no data for that time: only the time
     assert tips[0] == tips[1], "price and battery chart explain quarters the same way"

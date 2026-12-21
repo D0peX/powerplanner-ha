@@ -67,8 +67,10 @@ sections:
         grid_options: {columns: full}
         text_only: true
         content: >-
-          Left of "now" what happened, right of it the plan. Green: discharge, yellow: store
-          solar, orange: grid charge. Point at (or tap) a quarter for what happens there and why.
+          Left of "now" what happened, right of it the plan. Green: discharge window (the battery covers
+          the house load there, up to the energy the plan has for it, so a quarter can be green while
+          the plan for that single quarter is idle), yellow: store solar, orange: grid charge. Point at
+          (or tap) a quarter for what happens there and why.
       - type: custom:apexcharts-card
         grid_options: {columns: full}
         graph_span: 36h
@@ -114,11 +116,23 @@ sections:
                 const time = new Date(t).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
                 let body = '';
                 const q = plan || past;
+                // A window: the battery follows the house load there (up to the window's energy), so a
+                // quarter the plan itself leaves idle can still discharge or store solar.
+                const wins = ((st['sensor.powerplanner_plan'] || {}).attributes || {}).windows || [];
+                const win = plan ? wins.find(x => t >= Date.parse(x.start) && t < Date.parse(x.end)) : null;
+                const wtxt = x => x.kind === 'discharge'
+                  ? 'Discharge window: covers the house load, ' + (x.planned_kwh || 0).toFixed(2) + ' kWh for the whole window'
+                  : 'Solar window: stores surplus PV, up to ' + (x.limit_kwh || 0).toFixed(2) + ' kWh stored';
                 if (q) {
                   body += '<div>Price ' + ct(q.price_ct) + ' · stored kWh worth ' + ct(q.value_ct) + '</div>';
-                  if (plan) {
+                  if (win) body += '<div><b>' + wtxt(win) + '</b></div>';
+                  else if (past && past.window) body += '<div>' + (past.window === 'discharge' ? 'Discharge' : 'Solar') + ' window</div>';
+                  if (plan && !win) {
                     body += '<div><b>Plan: ' + act(plan.power_w, '') + '</b></div>';
-                    body += '<div style="max-width:320px;white-space:normal">' + esc(plan.explanation || why[plan.reason] || plan.reason || '') + '</div>';
+                  }
+                  if (plan) {
+                    body += '<div style="max-width:320px;white-space:normal">' + (win ? 'This quarter on its own: ' + act(plan.power_w, '') + '; ' : '')
+                      + esc(plan.explanation || why[plan.reason] || plan.reason || '') + '</div>';
                   } else {
                     const measured = past.battery_w == null ? 'running' : act(past.battery_w, ' measured');
                     body += '<div><b>' + measured + '</b> (plan: ' + act(past.power_w, '') + ')</div>';
@@ -138,7 +152,7 @@ sections:
           - entity: sensor.powerplanner_plan
             extend_to: false
             show: {legend_value: false}
-            name: Discharge window
+            name: Discharge window (covers the load)
             type: area
             fade: false  # v3 modern layout fades areas; a window is flat
             curve: straight
@@ -306,11 +320,23 @@ sections:
                 const time = new Date(t).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
                 let body = '';
                 const q = plan || past;
+                // A window: the battery follows the house load there (up to the window's energy), so a
+                // quarter the plan itself leaves idle can still discharge or store solar.
+                const wins = ((st['sensor.powerplanner_plan'] || {}).attributes || {}).windows || [];
+                const win = plan ? wins.find(x => t >= Date.parse(x.start) && t < Date.parse(x.end)) : null;
+                const wtxt = x => x.kind === 'discharge'
+                  ? 'Discharge window: covers the house load, ' + (x.planned_kwh || 0).toFixed(2) + ' kWh for the whole window'
+                  : 'Solar window: stores surplus PV, up to ' + (x.limit_kwh || 0).toFixed(2) + ' kWh stored';
                 if (q) {
                   body += '<div>Price ' + ct(q.price_ct) + ' · stored kWh worth ' + ct(q.value_ct) + '</div>';
-                  if (plan) {
+                  if (win) body += '<div><b>' + wtxt(win) + '</b></div>';
+                  else if (past && past.window) body += '<div>' + (past.window === 'discharge' ? 'Discharge' : 'Solar') + ' window</div>';
+                  if (plan && !win) {
                     body += '<div><b>Plan: ' + act(plan.power_w, '') + '</b></div>';
-                    body += '<div style="max-width:320px;white-space:normal">' + esc(plan.explanation || why[plan.reason] || plan.reason || '') + '</div>';
+                  }
+                  if (plan) {
+                    body += '<div style="max-width:320px;white-space:normal">' + (win ? 'This quarter on its own: ' + act(plan.power_w, '') + '; ' : '')
+                      + esc(plan.explanation || why[plan.reason] || plan.reason || '') + '</div>';
                   } else {
                     const measured = past.battery_w == null ? 'running' : act(past.battery_w, ' measured');
                     body += '<div><b>' + measured + '</b> (plan: ' + act(past.power_w, '') + ')</div>';
