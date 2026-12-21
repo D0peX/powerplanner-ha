@@ -91,9 +91,12 @@ def test_chart_generators_run(tmp_path):
     assert set(out) == set(names)
     for name, pts in out.items():
         assert all(len(p) == 2 for p in pts), name
-    win = [p for p in out["Discharge window (covers the load)"] if p[1] is not None]
+    win = [p for p in out["Discharge window (hatched)"] if p[1] is not None]
     assert len(win) == 12  # 2 past + 4 planned quarters in a window, 2 points each (stepped fill)
     assert [p for p in out["Grid charge"] if p[1] is not None][0][1] == 30.0
+    # Solid = what the battery does (planned in the future, measured in the past), hatched = window.
+    done = [p for p in out["Discharge (planned / done)"] if p[1] is not None]
+    assert len(done) == 8  # 2 past measured + 2 planned quarters, 2 points each
     # Past and plan join without overlap: 4 history quarters (the 5th is the plan's first) + 8,
     # plus a closing point so the last quarter's step is drawn.
     price = out["Import price"]
@@ -234,3 +237,14 @@ def test_coming_up_lists_actions_or_says_why_not():
     segs.pop()
     out = env.from_string(card["content"]).render()
     assert "Nothing planned until" in out and "worth 46 ct later" in out  # failure 7: never silent
+
+
+def test_price_chart_hatches_windows_and_fills_actions_solid():
+    """21 Dec 2026: a green window quarter looked like planned discharge. Windows are hatched,
+    actions solid; apexcharts' fill.type is a list by series position, so it must match the series."""
+    chart = next(c for c in _charts() if "fill" in c["apex_config"])
+    names = [x["name"] for x in chart["series"]]
+    types = chart["apex_config"]["fill"]["type"]
+    assert len(types) == len(names)
+    for n, t in zip(names, types):
+        assert (t == "pattern") == ("window" in n.lower()), (n, t)

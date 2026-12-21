@@ -143,8 +143,8 @@ The explanation of a block is that of its first quarter.
 
 - **Every quarter**, 5 s after :00, :15, :30 and :45, it re-plans the whole horizon from the
   current SOC. Also at start-up and after a settings change.
-- **Prices** are fetched at most once an hour, and from 15:00 every 10 minutes until
-  tomorrow's prices are in.
+- **Prices** are fetched at most once an hour, and from 13:00 every quarter until tomorrow's
+  prices are in (EPEX publishes ~12:45; Tibber had them at 13:15-14:30 in Dec 2026).
 - **Load profile** is refreshed every 6 hours: a 14-day trimmed mean per local hour of the estimated
   load, i.e. net load from the recorder statistics plus the PV forecast logged for those hours (the
   history already contains PV; adding it back means the plan subtracts the PV forecast only once).

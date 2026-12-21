@@ -67,10 +67,10 @@ sections:
         grid_options: {columns: full}
         text_only: true
         content: >-
-          Left of "now" what happened, right of it the plan. Green: discharge window (the battery covers
-          the house load there, up to the energy the plan has for it, so a quarter can be green while
-          the plan for that single quarter is idle), yellow: store solar, orange: grid charge. Point at
-          (or tap) a quarter for what happens there and why.
+          Left of "now" what happened, right of it the plan. Solid: what the battery does (green
+          discharge, yellow store solar, orange charge from the grid). Hatched: a window in which the
+          battery may cover the house load (green) or store surplus solar (yellow), within the energy
+          the plan has for it. Point at (or tap) a quarter for what happens there and why.
       - type: custom:apexcharts-card
         grid_options: {columns: full}
         graph_span: 36h
@@ -90,6 +90,11 @@ sections:
               autoSelected: zoom
               tools: {download: false, selection: false, zoom: true, zoomin: true, zoomout: true, pan: true, reset: true}
           legend: {show: true, position: bottom}
+          # Windows hatched (the battery may cover the load / store surplus there), actions solid.
+          # One entry per series, in series order.
+          fill:
+            type: [pattern, pattern, solid, solid, solid, solid, solid, solid]
+            pattern: {style: slantedLines, width: 7, height: 7, strokeWidth: 2}
           tooltip:
             shared: true
             # Hover or tap a quarter: what was planned or done there, and why.
@@ -152,7 +157,7 @@ sections:
           - entity: sensor.powerplanner_plan
             extend_to: false
             show: {legend_value: false}
-            name: Discharge window (covers the load)
+            name: Discharge window (hatched)
             type: area
             fade: false  # v3 modern layout fades areas; a window is flat
             curve: straight
@@ -174,7 +179,7 @@ sections:
           - entity: sensor.powerplanner_plan
             extend_to: false
             show: {legend_value: false}
-            name: PV absorb window
+            name: Solar window (hatched)
             type: area
             fade: false  # v3 modern layout fades areas; a window is flat
             curve: straight
@@ -190,6 +195,46 @@ sections:
                 .map(w => [Date.parse(w.start), Date.parse(w.end)]);
               const pts = past.map(q => [Date.parse(q.start), q.window === 'absorb' ? q.price_ct : null])
                 .concat(P.map(q => { const t = Date.parse(q.start); return [t, W.some(([a, b]) => t >= a && t < b) ? q.price_ct : null]; }));
+              const out = [];
+              for (const [t, v] of pts) out.push([t, v], [t + 899000, v]);
+              return out;
+          - entity: sensor.powerplanner_plan
+            extend_to: false
+            show: {legend_value: false}
+            name: Discharge (planned / done)
+            type: area
+            fade: false
+            curve: straight
+            opacity: 0.75
+            stroke_width: 0
+            color: "#2e9e5b"
+            data_generator: |
+              const H = ((hass.states['sensor.powerplanner_history'] || {}).attributes || {}).quarters || [];
+              const P = entity.attributes.quarters || [];
+              const t0 = P.length ? Date.parse(P[0].start) : Infinity;
+              const past = H.filter(q => Date.parse(q.start) < t0);
+              const pts = past.map(q => [Date.parse(q.start), (q.battery_w || 0) > 20 ? q.price_ct : null])
+                .concat(P.map(q => [Date.parse(q.start), (q.power_w || 0) > 20 ? q.price_ct : null]));
+              const out = [];
+              for (const [t, v] of pts) out.push([t, v], [t + 899000, v]);
+              return out;
+          - entity: sensor.powerplanner_plan
+            extend_to: false
+            show: {legend_value: false}
+            name: Store solar (planned / done)
+            type: area
+            fade: false
+            curve: straight
+            opacity: 0.75
+            stroke_width: 0
+            color: "#e8b02c"
+            data_generator: |
+              const H = ((hass.states['sensor.powerplanner_history'] || {}).attributes || {}).quarters || [];
+              const P = entity.attributes.quarters || [];
+              const t0 = P.length ? Date.parse(P[0].start) : Infinity;
+              const past = H.filter(q => Date.parse(q.start) < t0);
+              const pts = past.map(q => [Date.parse(q.start), (q.battery_w || 0) < -20 && q.window === 'absorb' ? q.price_ct : null])
+                .concat(P.map(q => [Date.parse(q.start), (q.power_w || 0) < -20 && q.mode === 'ABSORB_PV' ? q.price_ct : null]));
               const out = [];
               for (const [t, v] of pts) out.push([t, v], [t + 899000, v]);
               return out;

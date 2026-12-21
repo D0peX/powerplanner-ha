@@ -112,10 +112,13 @@ ENTITY_KEYS = {
     CONF_SOLAR_TOMORROW, CONF_SOLAR_PEAK_TODAY, CONF_SOLAR_PEAK_TOMORROW, CONF_TIBBER_HOME, CONF_BATTERIES,
 }
 
-# Publication of tomorrow's day-ahead prices (local time, CLAUDE.md section 4).
-PUBLISH_HOUR = 15
+# From this local hour tomorrow's day-ahead prices are fetched every quarter until they are in.
+# EPEX publishes ~12:45 CET; Tibber's get_prices had them at 13:15-14:30 (18-21 Dec 2026), while the
+# hourly refresh picked them up up to an hour late. Backtest Jan-Oct 2026: known at 13:00 instead of
+# 15:00 +EUR 5.6 (2026 rules), ~0 (2027 rules).
+PUBLISH_HOUR = 13
 PRICE_REFRESH_MINUTES = 60
-PRICE_RETRY_MINUTES = 10
+PRICE_RETRY_MINUTES = 14  # the planner runs every quarter: retry on every tick
 PROFILE_REFRESH_HOURS = 6
 PROFILE_DAYS = 7
 LOAD_PROFILE_DAYS = 14  # load profile window (core.forecast.LIVE_PROFILE); PV history kept as long
