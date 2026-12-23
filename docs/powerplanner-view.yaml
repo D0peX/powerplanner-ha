@@ -394,26 +394,32 @@ sections:
             min: "[[[ return Date.now() - 12 * 3600000 ]]]"
             max: "[[[ return Date.now() + 24 * 3600000 ]]]"
             tooltip: {enabled: false}  # the custom tooltip shows the time
-          plotOptions:
-            bar:
-              columnWidth: "90%"
-              colors:
-                ranges: [{from: -100000, to: -1, color: "#e8692c"}]  # charging
           yaxis: {title: {text: W}, decimalsInFloat: 0, labels: {minWidth: 48, maxWidth: 48}}
         series:
           - entity: sensor.powerplanner_plan
             extend_to: false
             show: {legend_value: false}
             name: "Battery: discharge (green) / charge (orange)"
-            type: column
+            # A stepped area, not columns: apexcharts pads a time axis for columns, which shifted this
+            # chart against the other two (found 23 Dec 2026). Colour by sign via color_threshold.
+            type: area
+            curve: stepline
+            fade: false
+            opacity: 0.8
+            stroke_width: 0
             color: "#2e9e5b"
+            color_threshold:
+              - {value: -1, color: "#e8692c"}
+              - {value: 0, color: "#2e9e5b"}
             data_generator: |
               const H = ((hass.states['sensor.powerplanner_history'] || {}).attributes || {}).quarters || [];
               const P = entity.attributes.quarters || [];
               const t0 = P.length ? Date.parse(P[0].start) : Infinity;
               const past = H.filter(q => Date.parse(q.start) < t0);
-              return past.map(q => [Date.parse(q.start), q.battery_w])
+              const rows = past.map(q => [Date.parse(q.start), q.battery_w])
                 .concat(P.map(q => [Date.parse(q.start), q.power_w]));
+              if (rows.length) rows.push([rows[rows.length - 1][0] + 900000, rows[rows.length - 1][1]]);
+              return rows;
           - entity: sensor.powerplanner_plan
             extend_to: false
             show: {legend_value: false}

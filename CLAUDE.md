@@ -875,6 +875,15 @@ passes step 5; chosen. Live needs 14 days of logged PV forecast before the profi
 Wired in v0.5.5 (`core.forecast.LIVE_PROFILE`, `PVHistory` in the store as `pv_history`, seeded from the
 quarter log). Sizing mode keeps the 7-day median (no PV forecast in history).
 
+v0.5.6 (21-23 Dec 2026): dashboard on apexcharts-card 3.2 (`[[[ ]]]`, rangeArea band, windows hatched and
+actions solid, battery power as a stepped area: columns padded the time axis and shifted that chart);
+`tools/dashboard_screenshot.py` renders the README image from an example day. Prices fetched every quarter
+from 13:00 (Tibber had tomorrow at 13:15-14:30). Price foresight measured (Jan-Oct 2026, 1000 W): perfect
+knowledge of 1-2 more days adds EUR 1.1-1.2 under 2026 rules and loses EUR 6-8 under 2027 rules (longer
+horizon plans on the load forecast too far ahead; not chased), although the cheap-hour level rose > 10 ct
+overnight on 17 of 300 days: tomorrow is published at ~13:00, before the cheap evening and night. No price
+forecaster.
+
 TODO (later, maintainer 20 Dec 2026): support and integration tests for other battery systems (builds on
 the generic `BatteryController` TODO above: presets per brand, HA tests per preset with fake entities).
 

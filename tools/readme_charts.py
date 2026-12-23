@@ -7,7 +7,8 @@ Three panels on one time axis, never two y-scales on one panel:
   1. price (ct/kWh): import, export, stored value (what one more stored kWh is worth)
   2. battery power (W, + discharge, - charge) by mode, with the household net load
   3. stored energy (kWh) with the 12 % floor
-Discharge and solar windows are shaded across all panels.
+Discharge and solar windows are hatched across all panels (the controller follows the meter
+there); the plan's own actions are solid bars, as in the dashboard.
 """
 
 from __future__ import annotations
@@ -27,10 +28,10 @@ OUT = Path(__file__).resolve().parents[1] / "docs" / "img"
 # Validated categorical palette (dataviz reference instance), light and dark steps.
 THEMES = {
     "light": dict(surface="#fcfcfb", ink="#0b0b0b", ink2="#52514e", muted="#898781", grid="#e1e0d9",
-                  axis="#c3c2b7", band="#efeee9", band_pv="#fbf1d6",
+                  axis="#c3c2b7", band="#efeee9", band_pv="#fbf1d6", hatch="#c9c8bf", hatch_pv="#e8cf8a",
                   imp="#2a78d6", exp="#eb6834", sv="#1baf7a", grid_ch="#6250d6", pv="#eda100", dis="#008300"),
     "dark": dict(surface="#1a1a19", ink="#f0efec", ink2="#c3c2b7", muted="#898781", grid="#2c2c2a",
-                 axis="#383835", band="#262624", band_pv="#2e2919",
+                 axis="#383835", band="#262624", band_pv="#2e2919", hatch="#4a4a46", hatch_pv="#6b5a2a",
                  imp="#3987e5", exp="#d95926", sv="#199e70", grid_ch="#9085e9", pv="#c98500", dis="#008300"),
 }
 
@@ -65,7 +66,9 @@ def render(res: Result, theme: str, path: Path) -> None:
             b = w.end.astimezone(TZ)
             x0 = a.hour + a.minute / 60
             x1 = (b.hour + b.minute / 60) or 24.0
-            ax.axvspan(x0, x1, color=c["band_pv"] if w.kind == "absorb" else c["band"], zorder=0, lw=0)
+            pv = w.kind == "absorb"
+            ax.axvspan(x0, x1, facecolor=c["band_pv" if pv else "band"], edgecolor=c["hatch_pv" if pv else "hatch"],
+                       hatch="///", zorder=0, lw=0)
 
     # 1. prices
     ax = axes[0]
@@ -132,9 +135,9 @@ def render(res: Result, theme: str, path: Path) -> None:
     handles += [plt.Line2D([], [], color=c["ink2"], lw=1.2, label="household net load"),
                 plt.Line2D([], [], color=c["ink"], lw=2, label="stored energy")]
     if any(w.kind != "absorb" for w in res.windows):
-        handles.append(Patch(color=c["band"], label="discharge window"))
+        handles.append(Patch(facecolor=c["band"], edgecolor=c["hatch"], hatch="///", lw=0, label="discharge window"))
     if any(w.kind == "absorb" for w in res.windows):
-        handles.append(Patch(color=c["band_pv"], label="solar window"))
+        handles.append(Patch(facecolor=c["band_pv"], edgecolor=c["hatch_pv"], hatch="///", lw=0, label="solar window"))
     leg = fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.07, 0.925), ncol=5,
                      frameon=False, fontsize=8.5, handlelength=1.6, columnspacing=1.2)
     for t in leg.get_texts():

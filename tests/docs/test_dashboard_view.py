@@ -103,7 +103,7 @@ def test_chart_generators_run(tmp_path):
     assert len(price) == 13 and price[-1][0] - price[-2][0] == 900000 and [p[1] for p in price[:5]] == [40.0, 41.0, 42.0, 43.0, 30.0]
     assert [t for t, _ in price] == sorted(t for t, _ in price)
     battery = out[BATTERY]
-    assert [p[1] for p in battery[:5]] == [0, 1000, 1000, 0, -1500] and len(battery) == 12
+    assert [p[1] for p in battery[:5]] == [0, 1000, 1000, 0, -1500] and len(battery) == 13  # + closing point of the stepped area
     assert out["Export price"] != []  # export differs from import in the fixture
 
 
@@ -119,7 +119,7 @@ def test_chart_generators_run_without_history(tmp_path):
     res = subprocess.run([NODE, str(f)], capture_output=True, text=True, timeout=30)
     assert res.returncode == 0, res.stderr
     out = json.loads(res.stdout)
-    assert len(out["Import price"]) == 9 and len(out[BATTERY]) == 8
+    assert len(out["Import price"]) == 9 and len(out[BATTERY]) == 9  # 8 + closing point
 
 
 def _charts():

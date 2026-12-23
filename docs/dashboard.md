@@ -54,10 +54,24 @@ Checked in headless Chrome with apexcharts-card 3.2.0 (20 Dec 2026).
   measured net load.
 
 The overview's charts join both: 12 h back to 24 h ahead, past left of "now", plan right of it.
-In the battery chart one column series shows measured power in the past and planned power in
-the future: green up = discharge, orange down = charge (`plotOptions.bar.colors.ranges`); the
-dashed line is what the plan said at the time. SOC has its own chart (one y-axis per chart).
-The export price line is hidden while it equals the import price (netting until 2027).
+In the price chart, **solid** areas are what the battery does (planned in the future, measured in
+the past): green discharge, yellow store solar, orange charge from the grid. **Hatched** areas are
+windows: the battery covers the house load (green) or stores surplus solar (yellow) there, within
+the energy the plan has for the window, so a quarter can be hatched while the plan for that single
+quarter is idle. The hatching is `apex_config.fill.type` (a list by series position; a test checks
+it matches the series).
+
+In the battery chart one stepped area shows measured power in the past and planned power in
+the future: green up = discharge, orange down = charge (`color_threshold`). It is an area, not
+columns: apexcharts pads a time axis for columns, which shifted this chart a few pixels against the
+other two (found 23 Dec 2026). The dashed line is what the plan said at the time, the grey line the
+net load (dotted: the forecast at the time; band ahead: a lower and a higher day, 1 in 10). SOC has
+its own chart (one y-axis per chart). The export price line is hidden while it equals the import
+price (netting until 2027).
+
+The README image (`docs/img/dashboard_*.png`) is made by `tools/dashboard_screenshot.py`: it runs an
+example day through the planner, builds the plan and history states at a chosen time and renders
+this view's charts with apexcharts-card in headless Chrome (bundle from your own Home Assistant).
 
 The three charts line up: the same `graph_span`/`span`, the same `xaxis.min/max` (set with
 `[[[ return Date.now() ... ]]]` to now -12 h / +24 h when the page loads, so the house icon returns there instead of to

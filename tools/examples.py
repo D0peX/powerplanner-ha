@@ -146,7 +146,7 @@ EXAMPLES: List[Example] = [
                 "go (exporting at 14 ct beats storing it when 6 ct surplus follows), fills from "
                 "the cheapest midday surplus and covers the evening. It never charges from the "
                 "grid and never discharges into the grid. What is left at midnight is kept for "
-                "the night: tomorrow's prices are not known at 00:00 (they arrive at 15:00, and "
+                "the night: tomorrow's prices are not known at 00:00 (they arrive at about 13:00, and "
                 "the next plan uses them).",
         tests="6, 18 (failure 5)",
         day=datetime(2027, 6, 12, tzinfo=TZ),

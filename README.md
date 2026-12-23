@@ -46,20 +46,25 @@ Example, 28 Nov 2026: cheapest quarter 33 ct, dearest 41 ct, efficiency 83 %.
 publishes the reason: `IDLE_MARGIN_TOO_LOW: margin 1.2 ct < min_margin 3 ct`. The planner
 never shows an empty plan without a reason.
 
-The planner looks ahead over all known prices (today, plus tomorrow from 15:00). It accounts
+The planner looks ahead over all known prices (today, plus tomorrow from about 13:00). It accounts
 for the household's load, the solar forecast and the battery's power limits. It holds energy
 for a later, more expensive peak instead of spending it at the first quarter that looks good.
 
 ## How it runs: plan, windows, follow the meter
 
 1. **Plan** (every quarter): a dynamic program decides how much energy should move in each
-   quarter, using prices, a load forecast (7-day median per hour) and the solar forecast.
+   quarter, using prices, a load forecast and the solar forecast. The load forecast is a 14-day
+   profile per hour of the household's load: the meter only shows load minus solar, so the solar
+   forecast logged for those past hours is added back first, and today's solar forecast is
+   subtracted once (subtracting it from a history that already contains solar underestimated
+   daytime load by about 1 kWh per hour on sunny days).
 2. **Windows**: the plan becomes discharge and solar windows. A window holds the planned
    quarters plus neighbours whose price is within a tolerance (default 1 ct), and an energy
    budget: the battery level the plan wants to keep afterwards.
 3. **Follow the meter** (every few seconds): inside a window one controller covers the
    household's load from the grid meter up to the power limit, and never pushes battery energy
-   to the grid. In a solar window it charges from surplus only, never from the grid. Outside
+   to the grid. In a solar window it charges from surplus; when the sun delivers less than
+   planned it tops up from the grid only if a grid kWh is worth storing at that price. Outside
    windows it stores unforecast solar surplus when that is worth more than exporting it.
 
 Why not just send the planned power per quarter? The forecast is never exact. A fixed power
@@ -79,7 +84,7 @@ How to read them:
   kWh in the battery is worth from that moment on. The battery discharges when the import
   price minus wear is above the stored value, and charges when the price after losses is
   below it.
-- **Middle panel, power:** the bars are the plan. Inside a shaded window the controller
+- **Middle panel, power:** the bars are the plan. Inside a hatched window the controller
   follows the real meter instead, so live it covers the actual load and not exactly the bar.
 - **Bottom panel:** the energy stored in the battery.
 
@@ -112,7 +117,7 @@ while import costs 19-32 ct.
 - It fills from the midday surplus and covers the evening. It never charges from the grid and
   never discharges into it.
 - What is left at midnight is kept on purpose. At 00:00 tomorrow's prices are unknown; at
-  15:00 they arrive and the next plan spends it in the night.
+  about 13:00 they arrive and the next plan spends it in the night.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/example_solar_2027_dark.png">
@@ -140,26 +145,31 @@ matplotlib).
 
 ## What it is worth (backtest, example household)
 
-Netherlands, Tibber, 4 kWp PV, heat pump, 5.12 kWh battery, Jan-Oct 2026 hourly data,
-wear 4 ct, minimum margin 3 ct, efficiency 85 %. Gain versus the same household without a
-battery, including wear:
+Netherlands, Tibber, 4 kWp PV, heat pump, 5.12 kWh battery (1500 W charge, 1000 W discharge),
+Jan-Oct 2026 hourly data, measured efficiency 87 %, measured standby 6.5 W, wear 3.9 ct, minimum
+margin 3 ct, windows + follow the meter. Gain versus the same household without a battery,
+including wear:
 
-| Rules | Plan executed as fixed power | Windows + follow the meter | Perfect load foresight (upper bound) |
+| Rules | Load forecast v1 (until v0.5.4) | Load forecast v2 (now) | Perfect load foresight (upper bound) |
 |---|---|---|---|
-| 2026 (netting) | EUR 89 | EUR 91 | EUR 84 (earlier run at 83 % efficiency) |
-| 2027 (no netting) | EUR 137 | **EUR 180** | EUR 199 |
+| 2026 (netting) | EUR 76 | **EUR 83** | EUR 87 |
+| 2027 (no netting) | EUR 178 | **EUR 182** | EUR 193 |
 
 - From 2027 the battery mainly stores solar: an exported kWh earns about 3 ct, a stored one
   avoids about 23 ct. Without a battery, the end of netting costs this household about
   EUR 180 over these 10 months (EUR 1038 -> 1217).
-- With fixed power per quarter, 87 kWh of battery energy would have gone to the grid. Following
-  the meter: none.
-- The remaining gap to perfect foresight (about EUR 20) is forecast quality.
+- Executing the plan as a fixed power per quarter instead of following the meter would have
+  pushed 87 kWh of battery energy to the grid (earlier run); following the meter: none.
+- The remaining gap to perfect foresight (about EUR 10) is forecast quality. Better price
+  forecasts are not worth it here: even knowing the next two days' prices perfectly before they
+  are published adds about EUR 1 (2026 rules) for this battery, because tomorrow's prices arrive
+  at about 13:00, before the cheap evening and night hours.
 - 2027 rules as Tibber describes them: export earns the quarter market price (plus VAT on the
   net invoice), no energy tax, no fees, no feed-in costs. Energy tax 2027: 8.80 ct excl. VAT
   (EUR 0.1065 incl. VAT, first band up to 10,000 kWh a year; editable).
 - Caveats: 2026 market prices stand in for 2027. Hourly data hides what happens within a
-  quarter.
+  quarter. There is no solar meter, so past solar in the backtest is estimated from historical
+  irradiance (Open-Meteo); the live integration uses the logged solar forecast instead.
 
 ## No battery yet? Size one first
 
@@ -201,15 +211,27 @@ The device page separates what happens from what you can set.
 **Diagnostic**: margin now, stored cost (what the energy in the battery cost; shown, never
 used for decisions), terminal value, efficiency (measured or setting, with
 `select.powerplanner_efficiency_source`), standby loss (measured), horizon end, solar forecast,
-shadow agreement, `sensor.powerplanner_plan` with every quarter, the blocks and the windows in its
-attributes, and `sensor.powerplanner_history` with what happened per quarter since yesterday.
+shadow agreement, `sensor.powerplanner_plan` with every quarter (incl. the net-load band), the
+blocks and the windows in its attributes, and `sensor.powerplanner_history` with what happened per
+quarter since yesterday and the load-forecast error per part of the day.
 
-Two dashboard views ([docs/dashboard.md](docs/dashboard.md), apexcharts-card from HACS): an
-**overview** ([powerplanner-view.yaml](docs/powerplanner-view.yaml)) with the state, three aligned
-charts from 12 h back to 24 h ahead, the coming charge/discharge blocks and the savings, where
-pointing at a quarter explains it; and a **details** tab
+Two dashboard views ([docs/dashboard.md](docs/dashboard.md), apexcharts-card 3.2 or newer from
+HACS): an **overview** ([powerplanner-view.yaml](docs/powerplanner-view.yaml)) with the state, three
+aligned charts from 12 h back to 24 h ahead, the coming charge/discharge blocks and the savings,
+where pointing at a quarter explains it; and a **details** tab
 ([powerplanner-details-view.yaml](docs/powerplanner-details-view.yaml)) with the full plan and its
-reasons, what happened today, savings per day and the diagnostic numbers.
+reasons, what happened today, savings per day, the load-forecast error and the diagnostic numbers.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/dashboard_dark.png">
+  <img alt="Overview charts: prices with hatched discharge windows and solid planned discharge, battery power with net load, state of charge" src="docs/img/dashboard_light.png">
+</picture>
+
+The overview's charts with the two-peak example day at 12:10 (left of "now" executed, right of it
+the plan). Solid is what the battery does (green discharge, orange charge from the grid, yellow
+store solar), hatched is a window in which it covers the house load or stores surplus solar. In
+the power chart the grey line is the household's net load: measured, the forecast the planner had
+at the time (dotted) and, ahead, a band of a lower and a higher day (1 in 10).
 
 ## Controller response
 
@@ -282,6 +304,9 @@ python -m venv .venv && .venv/bin/pip install pytest                    # core t
 python3.14 -m venv .venv-ha && .venv-ha/bin/pip install pytest-homeassistant-custom-component pyyaml
 .venv-ha/bin/python -m pytest                    # core + HA tests (+ dashboard JS if node is installed)
 python -m tools.backtest QUARTERS.csv --scenario nl2027 --load forecast --execution follow
+python -m tools.forecast_eval QUARTERS.csv --money       # load-forecast variants: accuracy and money
+.venv-ha/bin/python -m tools.readme_charts                # example-day charts in docs/img
+.venv-ha/bin/python -m tools.dashboard_screenshot --card-js apexcharts-card.js   # dashboard image
 ```
 
 `custom_components/powerplanner/core/` is pure Python and never imports `homeassistant`. Design
