@@ -884,6 +884,24 @@ horizon plans on the load forecast too far ahead; not chased), although the chea
 overnight on 17 of 300 days: tomorrow is published at ~13:00, before the cheap evening and night. No price
 forecaster.
 
+Full-year backtest (23 Dec 2026, README numbers): hourly long-term statistics fetched read-only via
+`recorder/statistics_during_period` (meter counters go back to Mar 2023, the price sensor to 18 Nov 2025,
+so one priced year), battery AC power from the old EMS entity until 28 Nov 18:00 and `marstek_m1` after,
+0 W before Nov 2026. 15 Dec 2025 - 15 Dec 2026 (Open-Meteo irradiance range), 366 days, ~9 days without
+price skipped. `NL_2025` (EB 10.154 ct excl. VAT, **unverified**) added to recover Dec 2025 market prices.
+No battery EUR 1869 (2026 rules) / 2037 (2027 rules). Gain incl. wear, SOC-adjusted, follow, eta 0.87,
+standby 6.5 W:
+
+| variant | 2026 1500/1000 | 2026 2500/2500 | 2027 1500/1000 | 2027 2500/2500 |
+|---|---|---|---|---|
+| oracle | 97.4 | 110.9 | 206.8 | 217.9 |
+| median7-pvfc (v1) | 84.5 | 95.3 | 192.4 | 201.5 |
+| trim14-pvaware-fc (v2, live) | 92.6 | 105.9 | 197.6 | 204.8 |
+
+Forecast accuracy over the year (bias / MAE kWh/h): v1 -0.36 / 0.57 (day 10-16 -0.84), v2 -0.02 / 0.44
+(day 10-16 +0.05). Older years need prices: Tibber statistics (cost / consumption) or EPEX + tariff
+components of those years (not done).
+
 TODO (later, maintainer 20 Dec 2026): support and integration tests for other battery systems (builds on
 the generic `BatteryController` TODO above: presets per brand, HA tests per preset with fake entities).
 

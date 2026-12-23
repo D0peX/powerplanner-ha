@@ -61,13 +61,16 @@ class TariffProfile:
 
 
 # Netherlands: saldering until 31 Dec 2026, market-price export from 1 Jan 2027.
-# EB first band (0-10,000 kWh/yr), excl. VAT: 2026 0.09161 (EUR 0.1108 incl. 21% VAT); 2027 0.0880
+# EB first band (0-10,000 kWh/yr), excl. VAT: 2025 0.10154 (used only to recover market prices from
+# 2025 history in backtests; unverified against an invoice); 2026 0.09161 (EUR 0.1108 incl. 21% VAT); 2027 0.0880
 # (EUR 0.1065 incl. VAT, Fiscale sleuteltabel 2027 and Tibber's customer notice of 30 Nov 2026).
 # Export from 2027: market price only, no EB, no purchase/sales fee, no feed-in cost (Tibber
 # support article "Salderen vanaf 2027"); the example invoice puts VAT on the net subtotal, so
 # the export credit lowers the VAT base (export_vat=True).
+EB_2025 = 0.10154
 EB_2026 = 0.09161
 EB_2027 = 0.0880
+NL_2025 = TariffPeriod(date(2025, 1, 1), energy_tax=EB_2025, purchase_fee=0.0205, vat=0.21, netting=True)
 NL_2026 = TariffPeriod(date(2026, 1, 1), energy_tax=EB_2026, purchase_fee=0.0205, vat=0.21, netting=True)
 NL_2027 = TariffPeriod(date(2027, 1, 1), energy_tax=EB_2027, purchase_fee=0.0205, vat=0.21, netting=False)
 NL_DEFAULT = TariffProfile([NL_2026, NL_2027])

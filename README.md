@@ -146,28 +146,31 @@ matplotlib).
 ## What it is worth (backtest, example household)
 
 Netherlands, Tibber, 4 kWp PV, heat pump, 5.12 kWh battery (1500 W charge, 1000 W discharge),
-Jan-Oct 2026 hourly data, measured efficiency 87 %, measured standby 6.5 W, wear 3.9 ct, minimum
-margin 3 ct, windows + follow the meter. Gain versus the same household without a battery,
-including wear:
+one year of hourly data (15 Dec 2025 - 15 Dec 2026), measured efficiency 87 %, measured standby
+6.5 W, wear 3.9 ct, minimum margin 3 ct, windows + follow the meter. Gain per year versus the same
+household without a battery, including wear:
 
 | Rules | Load forecast v1 (until v0.5.4) | Load forecast v2 (now) | Perfect load foresight (upper bound) |
 |---|---|---|---|
-| 2026 (netting) | EUR 76 | **EUR 83** | EUR 87 |
-| 2027 (no netting) | EUR 178 | **EUR 182** | EUR 193 |
+| 2026 (netting) | EUR 85 | **EUR 93** | EUR 97 |
+| 2027 (no netting) | EUR 192 | **EUR 198** | EUR 207 |
 
 - From 2027 the battery mainly stores solar: an exported kWh earns about 3 ct, a stored one
   avoids about 23 ct. Without a battery, the end of netting costs this household about
-  EUR 180 over these 10 months (EUR 1038 -> 1217).
+  EUR 170 a year (EUR 1869 -> 2037).
 - Executing the plan as a fixed power per quarter instead of following the meter would have
   pushed 87 kWh of battery energy to the grid (earlier run); following the meter: none.
-- The remaining gap to perfect foresight (about EUR 10) is forecast quality. Better price
+- With 2500 W charge and discharge instead of 1500/1000 W: EUR 106 (2026 rules) and EUR 205
+  (2027 rules).
+- The remaining gap to perfect foresight (about EUR 5-10) is forecast quality. Better price
   forecasts are not worth it here: even knowing the next two days' prices perfectly before they
   are published adds about EUR 1 (2026 rules) for this battery, because tomorrow's prices arrive
   at about 13:00, before the cheap evening and night hours.
 - 2027 rules as Tibber describes them: export earns the quarter market price (plus VAT on the
   net invoice), no energy tax, no fees, no feed-in costs. Energy tax 2027: 8.80 ct excl. VAT
   (EUR 0.1065 incl. VAT, first band up to 10,000 kWh a year; editable).
-- Caveats: 2026 market prices stand in for 2027. Hourly data hides what happens within a
+- Caveats: 2025-2026 market prices stand in for 2027; about 9 days without price data (mostly
+  February) are skipped. Hourly data hides what happens within a
   quarter. There is no solar meter, so past solar in the backtest is estimated from historical
   irradiance (Open-Meteo); the live integration uses the logged solar forecast instead.
 

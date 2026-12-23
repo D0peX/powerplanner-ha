@@ -26,18 +26,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "custom_components"
 
 from core.models import BatterySpec, PlannerConfig  # noqa: E402
 from core.simulate import DEFAULT_TZ as TZ, Forecaster, Row, known_until, run  # noqa: E402,F401
-from core.tariff import NL_2026, NL_2027, TariffPeriod, TariffProfile  # noqa: E402
+from core.tariff import NL_2025, NL_2026, NL_2027, TariffPeriod, TariffProfile  # noqa: E402
 
 
 def read_rows(path: str, export_price: Optional[float], scenario: str = "asis",
               export_vat: bool = True, export_fee: float = 0.0) -> List[Row]:
     """Read quarter rows. scenario:
     asis    p_exp from the CSV, else = p_imp (saldering, 2026)
-    nl2027  recover the market price from the all-in 2026 import price (NL_2026 components),
+    nl2027  recover the market price from the all-in import price (NL_2025/NL_2026 components),
             keep p_imp, set p_exp = market export price under NL_2027 (no netting)
     """
-    src = TariffProfile([NL_2026])
-    dst = TariffProfile([TariffPeriod(NL_2026.valid_from, NL_2027.energy_tax, NL_2027.purchase_fee,
+    src = TariffProfile([NL_2025, NL_2026])
+    dst = TariffProfile([TariffPeriod(NL_2025.valid_from, NL_2027.energy_tax, NL_2027.purchase_fee,
                                       NL_2027.vat, False, export_fee, export_vat)])
     rows = []
     with open(path, newline="") as f:
