@@ -884,6 +884,20 @@ horizon plans on the load forecast too far ahead; not chased), although the chea
 overnight on 17 of 300 days: tomorrow is published at ~13:00, before the cheap evening and night. No price
 forecaster.
 
+v0.5.7 (30 Dec 2026): **RS485 control checked while idle.** Verified on the reference install: writing the
+Marstek work mode (43000) makes the firmware disable RS485 control within 1 s; enabling RS485 control sets
+the work mode to anti-feed (1) within the same second. So anti-feed is the companion state of RS485
+control, not a foreign write (that explained the "anti-feed" read-back found in the 30 Dec review).
+Gap found: RS485 was only checked and re-enabled before a charge/discharge, so with the battery
+idle (stop) and RS485 disabled by someone else, control said "following plan" while the battery
+ran its own work mode. Now `stop` also keeps RS485 enabled, `verify()` checks it in every mode
+(`mismatch`, reason "RS485 control off", re-sent after the 45 s read-back window), and the control sensor
+updates when its state or reason changes, not only when the setpoint changes. Generic rule for the
+`BatteryController` TODO: `verify()` covers every mode, stop included.
+Same review: the standby estimate fell to 1.0 W (idle stretches at 68-100 % SOC show no SOC drift;
+stretches ending at 11-12 % show 5.5-6.8 W but are excluded by the floor clearance), which pulls the
+measured eta to 84.3 % (~89 % with 6 W). Open, maintainer decides.
+
 Full-year backtest (23 Dec 2026, README numbers): hourly long-term statistics fetched read-only via
 `recorder/statistics_during_period` (meter counters go back to Mar 2023, the price sensor to 18 Nov 2025,
 so one priced year), battery AC power from the old EMS entity until 28 Nov 18:00 and `marstek_m1` after,

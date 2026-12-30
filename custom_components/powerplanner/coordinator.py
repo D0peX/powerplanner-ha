@@ -230,7 +230,11 @@ class PowerplannerCoordinator(DataUpdateCoordinator[PlannerState]):
         if changed:
             self.setpoint = new
         if self.cfg.get(CONF_OPERATING_MODE) == "active":
+            before = self.control
             self._drive(new.get("watts"))
+            # A read-back mismatch while the setpoint stays the same (idle) must show at once.
+            changed = changed or self.control.get("state") != before.get("state") \
+                or self.control.get("reason") != before.get("reason")
         if changed:
             async_dispatcher_send(self.hass, f"{SIGNAL_SETPOINT}_{self.config_entry.entry_id}")
 

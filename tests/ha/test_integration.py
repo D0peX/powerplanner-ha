@@ -349,6 +349,47 @@ async def test_active_mode_writes_discharge_to_marstek_and_stops_on_unload(hass,
     assert (c["forcible"], "stop") in writes, "unload leaves the battery idle, never a running forcible"
 
 
+async def test_rs485_off_while_idle_is_a_mismatch_and_re_enabled(hass, amsterdam, writes, freezer) -> None:
+    """30 Dec 2026: writing the Marstek work mode disabled RS485 control while the battery idled
+    (stop); control kept saying "following plan". RS485 is now checked in stop too."""
+    from datetime import timedelta
+
+    from custom_components.powerplanner.core.dispatch import Dispatch
+    from custom_components.powerplanner.core.models import Mode
+
+    entry = await _active_setup(hass)
+    coord = entry.runtime_data
+    c = marstek_battery("m1")["control"]
+    await hass.services.async_call("select", "select_option", {
+        "entity_id": "select.powerplanner_operating_mode", "option": "active"}, blocking=True)
+    await hass.async_block_till_done()
+    idle = Dispatch(Mode.IDLE, False, 0, coord.data.soc_kwh)
+
+    async def tick(seconds: int) -> str:
+        freezer.tick(timedelta(seconds=seconds))
+        coord.data.dispatch = idle
+        coord.update_setpoint()
+        await hass.async_block_till_done()
+        return hass.states.get("sensor.powerplanner_control").state
+
+    await tick(1)
+    assert (c["rs485"], "enable") in writes, "stop keeps RS485 control enabled"
+    hass.states.async_set(c["rb_rs485"], "21930")
+    assert await tick(60) == "active"
+
+    writes.clear()
+    hass.states.async_set(c["rb_rs485"], "21947")  # something else disabled it while idle
+    assert await tick(60) == "mismatch"
+    assert "RS485 control off" in hass.states.get("sensor.powerplanner_control").attributes["reason"]
+    await hass.async_block_till_done()
+    assert (c["rs485"], "enable") in writes and (c["forcible"], "stop") in writes
+    n = len(writes)
+    assert await tick(10) == "active", "read-back lag after the re-send is not a mismatch"
+    assert len(writes) == n, "no re-send while the read-back lags"
+    hass.states.async_set(c["rb_rs485"], "21930")
+    assert await tick(60) == "active"
+
+
 async def test_missing_meter_is_visible_and_notified(hass, amsterdam, writes, freezer, monkeypatch) -> None:
     """1-2 Dec 2026: the P1 meter was unavailable for 40 h, control idled the battery and still
     said "following plan". Now: control state no_data with the reason, a plan warning, a

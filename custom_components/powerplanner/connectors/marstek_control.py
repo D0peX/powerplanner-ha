@@ -10,7 +10,10 @@ Command sequence for a setpoint W (+ discharge, - charge), per unit:
   2. forcible power (42020 charge / 42021 discharge) = |W|
   3. forcible mode (42010) = stop / charge / discharge
 Stop = forcible mode `stop`, power 0, RS485 control stays enabled, so the battery idles and
-does not fall back to its own work mode (whose manual schedule is unverified).
+does not fall back to its own work mode. RS485 control is checked in every mode, stop included:
+if something else disables it while the battery idles, the read-back shows a mismatch and it is
+re-enabled (30 Dec 2026: writing the work mode, register 43000, makes the firmware disable RS485
+control; enabling RS485 control sets the work mode to anti-feed).
 Release (back to shadow by the user's choice is NOT release): RS485 control disabled, the
 device runs its own work mode again. Only on explicit request.
 
@@ -121,7 +124,7 @@ class MarstekController:
         c, s = u.control, u.state
         mode = "discharge" if w > 0.5 else ("charge" if w < -0.5 else "stop")
         power = int(round(abs(w))) if mode != "stop" else 0
-        if mode != "stop" and _num(self.hass, c["rb_rs485"]) != RS485_ENABLE and (
+        if _num(self.hass, c["rb_rs485"]) != RS485_ENABLE and (
                 force or s.rs485_at is None or (now - s.rs485_at).total_seconds() >= VERIFY_AFTER_S):
             # Re-send only after the read-back had time to catch up, not on every follower step.
             await self._select(c["rs485"], "enable")
@@ -160,12 +163,15 @@ class MarstekController:
                 continue
             if s.power_at and (now - s.power_at).total_seconds() < VERIFY_AFTER_S:
                 continue
-            rb_mode = _num(self.hass, c["rb_forcible"])
-            ok = rb_mode == FORCIBLE_CODE[s.mode]
+            rs485_lag = s.rs485_at is not None and (now - s.rs485_at).total_seconds() < VERIFY_AFTER_S
+            if _num(self.hass, c["rb_rs485"]) != RS485_ENABLE and not rs485_lag:
+                s.mismatches += 1
+                bad.append(f"{u.name} (RS485 control off)")
+                continue
+            ok = _num(self.hass, c["rb_forcible"]) == FORCIBLE_CODE[s.mode]
             if ok and s.mode != "stop":
-                rb_rs = _num(self.hass, c["rb_rs485"])
                 rb_p = _num(self.hass, c["rb_charge_power" if s.mode == "charge" else "rb_discharge_power"])
-                ok = rb_rs == RS485_ENABLE and rb_p is not None and abs(rb_p - (s.power or 0)) <= POWER_TOLERANCE_W
+                ok = rb_p is not None and abs(rb_p - (s.power or 0)) <= POWER_TOLERANCE_W
             if not ok:
                 s.mismatches += 1
                 bad.append(u.name)
